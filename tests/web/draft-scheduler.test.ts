@@ -159,6 +159,22 @@ describe("DraftScheduler", () => {
     expect(log).toEqual(["write", "clear"]);
   });
 
+  it("continues to a pending clear when a write throws before returning a promise", async () => {
+    const log: string[] = [];
+    const scheduler = new DraftScheduler({
+      delayMs: 200,
+      capture: () => () => {
+        log.push("write");
+        void scheduler.clear();
+        throw new Error("storage unavailable");
+      },
+      clear: async () => { log.push("clear"); },
+    });
+    scheduler.noteChange();
+    await scheduler.flush();
+    expect(log).toEqual(["write", "clear"]);
+  });
+
   it("spec: a failed write does not stop later writes", async () => {
     const written: string[] = [];
     let fail = true;

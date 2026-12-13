@@ -8,9 +8,9 @@
 /**
  * Browser features the app never uses are switched off for this origin and
  * for anything it could ever embed. Passkeys, clipboard writes and fullscreen
- * media are the features it does use. Only names every target browser
- * recognises are listed — an unknown one is ignored with a console error —
- * so the share sheet (`web-share`, same-origin by default) is left unnamed.
+ * media are the features it does use. Keep the Bluetooth and Topics denials
+ * on every platform so clients that expose them enforce the same policy.
+ * Other platform-specific names such as `web-share` stay unnamed (spec §14).
  */
 export const PERMISSIONS_POLICY = [
   "accelerometer=()",
