@@ -633,7 +633,9 @@ workers.dev・プレビューの本番到達経路を無効化する。旧Access
 
 CSPはself中心。script-src/connect-src/worker-srcはself、object-src/base-uri/frame-ancestorsはnone、img/mediaのblobは必要範囲のみ。外部CDNスクリプト、eval、任意インラインスクリプト、解析タグ、セッションリプレイを使わない。nosniff、Referrer-Policy:no-referrerを設定する。blobはimg-srcだけに許可し、frame-srcはnone、manifest-srcはselfとする。`require-trusted-types-for 'script'`を設定し、許可するポリシーはアプリの`txt`（Service Workerと暗号Workerの同一Origin・ビルド生成URLだけを通す）とエディターの`ProseMirrorClipboard`だけとする。
 
-全応答にHSTS（2年、includeSubDomains）、`X-Frame-Options: DENY`、`Cross-Origin-Opener-Policy: same-origin`、使わない機能を閉じたPermissions-Policy（パスキー、クリップボード書き込み、全画面等の使用機能だけself。ブラウザーが認識しない機能名は列挙しない）を付ける。`Cross-Origin-Resource-Policy: same-origin`はAPI、シェル、スクリプト、スタイル、Service Workerに付け、他サイトが埋め込むOGP画像とホーム画面アイコンには付けない。静的ファイルのヘッダーはビルド時にWorkerと同じ定義から生成し、二重管理しない。本番（httpsのAPP_ORIGIN）は正規ホストだけで応答し、localhostやテスト用ホスト名を受け付けない。診断用の経路や`window`上の検査フックを本番に残さない。
+全応答にHSTS（2年、includeSubDomains）、`X-Frame-Options: DENY`、`Cross-Origin-Opener-Policy: same-origin`、使わない機能を閉じたPermissions-Policy（パスキー、クリップボード書き込み、全画面等の使用機能だけself。ブラウザーが認識しない機能名は、後述の2件を除いて列挙しない）を付ける。`Cross-Origin-Resource-Policy: same-origin`はAPI、シェル、スクリプト、スタイル、Service Workerに付け、他サイトが埋め込むOGP画像とホーム画面アイコンには付けない。静的ファイルのヘッダーはビルド時にWorkerと同じ定義から生成し、二重管理しない。本番（httpsのAPP_ORIGIN）は正規ホストだけで応答し、localhostやテスト用ホスト名を受け付けない。診断用の経路や`window`上の検査フックを本番に残さない。
+
+Web Bluetooth と Topics に対応するブラウザーで利用を引き続き禁止するため、全応答に `bluetooth=()` と `browsing-topics=()` を指定する。実ブラウザーのテストでは、両方の指定があり、どちらの機能も許可されていないことを確認する。ブラウザーが機能名を認識せず、その API も備えていない場合に限り、その機能名に対する未認識の警告を認める。
 
 API、暗号文、復号後応答はprivate,no-store。ハッシュ付き公開静的資産だけ長期キャッシュする。Service Worker本体は更新確認を妨げない。外部資産やログへファイル名・本文を漏らさない。
 

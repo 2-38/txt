@@ -75,6 +75,8 @@ scripts/        # dev server launcher, production smoke test
 
 ## 🚀 Development
 
+Use Node.js 24 LTS. If you use Node.js 22, Wrangler requires version 22.19.0 or later.
+
 ```bash
 npm ci
 
