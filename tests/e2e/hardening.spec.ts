@@ -205,7 +205,30 @@ test("spec: CSPとTrusted Typesが有効なまま、違反なしで登録・編�
   // Everything the app itself does runs without a single policy violation.
   const violations = () => page.evaluate(() => (window as unknown as { __violations: string[] }).__violations);
   expect(await violations()).toEqual([]);
-  expect(consoleProblems).toEqual([]);
+  // Linux headless builds can lack Web Bluetooth and newer Chromium builds
+  // no longer expose Topics. Keep both explicit denials for browsers that do.
+  // An unknown directive is expected only when the API and policy are absent.
+  const directives = response?.headers()["permissions-policy"]?.split(/,\s*/) ?? [];
+  const features = await page.evaluate(() => {
+    const policy = (document as Document & {
+      featurePolicy: { features(): string[]; allowedFeatures(): string[] };
+    }).featurePolicy;
+    return {
+      known: policy.features(),
+      allowed: policy.allowedFeatures(),
+      exposed: { bluetooth: "bluetooth" in navigator, "browsing-topics": "browsingTopics" in document },
+    };
+  });
+  const expectedDiagnostics: string[] = [];
+  for (const [name, exposed] of Object.entries(features.exposed)) {
+    expect(directives).toContain(name + "=()");
+    expect(features.allowed).not.toContain(name);
+    if (!features.known.includes(name)) {
+      expect(exposed).toBe(false);
+      expectedDiagnostics.push(`Error with Permissions-Policy header: Unrecognized feature: '${name}'.`);
+    }
+  }
+  expect(consoleProblems.sort()).toEqual(expectedDiagnostics.sort());
 
   // Trusted Types is enforced, not merely declared: a DOM-injection sink
   // refuses a plain string, and a foreign script URL cannot be vetted.

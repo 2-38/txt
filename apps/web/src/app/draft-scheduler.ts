@@ -95,7 +95,11 @@ export class DraftScheduler {
           this.pending = null;
           // A draft is best effort (§10.6): a failed write must not stop the
           // ones after it.
-          await job().catch(() => undefined);
+          try {
+            await job();
+          } catch {
+            continue;
+          }
         }
       } finally {
         this.draining = null;
