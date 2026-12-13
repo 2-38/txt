@@ -951,3 +951,24 @@ test("spec: 一覧の取得中に「パスキーとセッション」をもう�
   await page.waitForTimeout(1000);
   expect(await dialog.evaluate((node: HTMLDialogElement) => node.open)).toBe(false);
 });
+
+test("Home at focus keeps the browser's caret and Shift+Home still extends a selection", async ({ page }) => {
+  await installVirtualAuthenticator(page, { hasPrf: true });
+  await page.goto(BASE);
+  await registerViaOnboarding(page);
+  const editor = page.locator("#editor-host .ProseMirror");
+  await editor.click();
+  await page.keyboard.type("hello");
+  await editor.evaluate((el: HTMLElement) => {
+    el.blur();
+    el.focus();
+  });
+  await page.keyboard.press("End");
+  // Hold the key through selectionchange, as well as testing a fast press
+  // in the two-tab case above.
+  await page.keyboard.press("Home", { delay: 60 });
+  await page.keyboard.type("first ");
+  await expect(editor.locator("p").first()).toHaveText("first hello");
+  await page.keyboard.press("Shift+Home");
+  await expect.poll(() => page.evaluate(() => window.getSelection()?.toString())).toBe("first ");
+});
