@@ -130,6 +130,7 @@ export class Editor {
       doc: buildEmptyDoc(),
       plugins: [
         history(),
+        new Plugin({ view: preserveHomePosition }),
         keymap({
           // Cmd/Ctrl+S records a save request; it does not force IME commit
           // (spec §9.4).
@@ -562,3 +563,36 @@ function buildPlaceholder(mediaId: string): HTMLElement {
   return element;
 }
 
+
+// After focus, ProseMirror can mistake an intentional move to the start
+// for a browser reset. Preserve the browser's own Home destination only
+// when it is the first text position. Wrapped lines keep native behavior.
+function preserveHomePosition(view: EditorView) {
+  const doc = view.dom.ownerDocument;
+  const events = new AbortController();
+  const options = { signal: events.signal, capture: true };
+  let homeDown = false;
+
+  const remember = () => {
+    if (!homeDown || view.composing || !view.hasFocus()) return;
+    const dom = doc.getSelection();
+    if (!dom?.isCollapsed || !dom.anchorNode || !view.dom.contains(dom.anchorNode)) return;
+    const start = Selection.atStart(view.state.doc);
+    if (!(start instanceof TextSelection) || start.eq(view.state.selection)) return;
+    if (view.posAtDOM(dom.anchorNode, dom.anchorOffset) === start.head) {
+      view.dispatch(view.state.tr.setSelection(start));
+    }
+  };
+
+  // A fast key press can finish before the browser fires selectionchange.
+  doc.addEventListener("selectionchange", remember, options);
+  view.dom.addEventListener("keydown", (event) => {
+    homeDown = event.key === "Home" && !event.shiftKey && !event.isComposing;
+  }, options);
+  view.dom.addEventListener("keyup", () => {
+    remember();
+    homeDown = false;
+  }, options);
+  view.dom.addEventListener("blur", () => { homeDown = false; }, options);
+  return { destroy: () => events.abort() };
+}
