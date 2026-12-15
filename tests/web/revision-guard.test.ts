@@ -57,6 +57,19 @@ describe("RevisionGuard", () => {
     expect(new RevisionGuard("other", storage).accepts(0)).toBe(true);
   });
 
+  it("spec: a rejected lock request still records the newest revision across a reload", async () => {
+    const storage = memoryStorage();
+    const guard = new RevisionGuard(DOC, storage, {
+      request: async () => { throw new Error("Locks unavailable"); },
+    });
+    guard.record(9);
+    expect(guard.accepts(8)).toBe(false);
+    await Promise.resolve();
+    const reopened = new RevisionGuard(DOC, storage);
+    expect(reopened.current()).toBe(9);
+    expect(reopened.accepts(8)).toBe(false);
+  });
+
   it("spec: only an explicit reset lowers the mark", () => {
     const storage = memoryStorage();
     const guard = new RevisionGuard(DOC, storage);
