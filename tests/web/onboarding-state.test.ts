@@ -53,6 +53,14 @@ describe("intro state machine", () => {
     expect(primaryLabel(skip(createIntro("replay")))).toBe("閉じる");
   });
 
+  it("keeps replay mode when revisiting the recovery slide", () => {
+    const recovery = skip(createIntro("replay"));
+    const previous = back(recovery);
+    expect(currentSlide(previous).id).toBe("encrypt");
+    expect(primaryLabel(previous)).toBe("次へ");
+    expect(primaryLabel(next(previous))).toBe("閉じる");
+  });
+
   it("lets the first slide leave the intro", () => {
     expect(secondaryLabel(createIntro("register"))).toBe("やめる");
     expect(secondaryLabel(createIntro("replay"))).toBe("閉じる");
