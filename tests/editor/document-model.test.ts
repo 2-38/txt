@@ -86,6 +86,19 @@ describe("document model invariants (spec §8)", () => {
     expect(referencedMediaIds(doc)).toEqual([MEDIA_ID]);
   });
 
+  it("rejects a media block reusing a text block ID even when its media reference is valid", () => {
+    const doc: DocumentModel = {
+      schemaVersion: 1,
+      blocks: [
+        { id: "11111111-1111-4111-8111-111111111111", type: "text", text: "" },
+        { id: "11111111-1111-4111-8111-111111111111", type: "media", mediaId: MEDIA_ID },
+        { id: "22222222-2222-4222-8222-222222222222", type: "text", text: "" },
+      ],
+      media: { [MEDIA_ID]: mediaInfo() },
+    };
+    expect(validateDocument(doc)).toEqual(["blocks[1].id: duplicated"]);
+  });
+
   it("rejects CR in text (newlines must be LF)", () => {
     const doc: DocumentModel = {
       schemaVersion: 1,
