@@ -251,3 +251,21 @@ describe("orphaned media entries (spec §8)", () => {
     expect(repaired?.dropped).toEqual([]);
   });
 });
+
+it("keeps a shared upload until the final referencing block is removed", () => {
+  const first = insertMediaBlock([textBlock(A, "before")], { mediaId: MEDIA_ID, position: 1 });
+  const second = insertMediaBlock(first.blocks, { mediaId: MEDIA_ID, position: 0 });
+  const original = toDocument(second.blocks);
+  const removeOne = (doc: DocumentModel) => {
+    const index = doc.blocks.findIndex((block) => block.type === "media");
+    expect(index).toBeGreaterThanOrEqual(0);
+    return pruneUnreferencedMedia({ ...doc, blocks: removeBlock(doc.blocks, index) });
+  };
+  const remaining = removeOne(original);
+  expect(remaining.media[MEDIA_ID]).toEqual(mediaInfo());
+  expect(validateDocument(remaining)).toEqual([]);
+  const empty = removeOne(remaining);
+  expect(empty.media).toEqual({});
+  expect(validateDocument(empty)).toEqual([]);
+  expect(original.blocks.filter((block) => block.type === "media")).toHaveLength(2);
+});
