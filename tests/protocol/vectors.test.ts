@@ -96,7 +96,20 @@ describe("base64url (spec §6.3)", () => {
     }
   });
 
+  it("matches unpadded base64url for large ciphertext views and every tail length", () => {
+    const bytes = new Uint8Array(262148).map((_, i) => i * 37);
+    for (const length of [262143, 262144, 262145]) {
+      const view = bytes.subarray(1, 1 + length);
+      const expected = Buffer.from(view).toString("base64url");
+      expect(toBase64Url(view)).toBe(expected);
+      expect(Buffer.from(fromBase64Url(expected)).equals(view)).toBe(true);
+    }
+  });
+
   it("rejects invalid characters", () => {
+    expect(() => fromBase64Url("AA\n")).toThrow(TypeError);
+    expect(() => fromBase64Url("AA==")).toThrow(TypeError);
+    expect(() => fromBase64Url("A")).toThrow(TypeError);
     expect(() => fromBase64Url("a+b")).toThrow(TypeError);
     expect(() => fromBase64Url("a=")).toThrow(TypeError);
   });
