@@ -205,6 +205,8 @@ function showGate(options: {
  * then fades out on top of it: the editing surface is never animated (§4.2).
  */
 function showApp(): void {
+  elements.recoveryInput.value = "";
+  elements.gateDetails.open = false;
   elements.app.hidden = false;
   elements.controls.hidden = false;
   updateEmptyHint();
@@ -1501,12 +1503,16 @@ async function confirmRecoveryKey(
 }
 
 async function recoveryFlow(): Promise<void> {
+  if (elements.recoverySubmit.disabled) return;
   const value = elements.recoveryInput.value.trim();
   if (!value) {
+    elements.recoveryInput.focus();
     elements.gateFootnote.textContent = t("復旧キーを入力してください。");
     elements.gateFootnote.dataset.state = "error";
     return;
   }
+  elements.recoverySubmit.disabled = true;
+  elements.recoveryInput.readOnly = true;
   elements.gateFootnote.textContent = t("復旧しています……");
   elements.gateFootnote.dataset.state = "idle";
   try {
@@ -1523,6 +1529,9 @@ async function recoveryFlow(): Promise<void> {
   } catch (error) {
     elements.gateFootnote.textContent = (error as Error).message;
     elements.gateFootnote.dataset.state = "error";
+  } finally {
+    elements.recoveryInput.readOnly = false;
+    elements.recoverySubmit.disabled = false;
   }
 }
 
@@ -1892,6 +1901,26 @@ elements.fileInput.addEventListener("change", () => {
 
 elements.moreButton.addEventListener("click", () => {
   void showMoreMenu();
+});
+
+elements.gateDetails.addEventListener("toggle", () => {
+  if (elements.gateDetails.open) {
+    elements.recoveryInput.focus();
+  } else {
+    elements.recoveryInput.value = "";
+  }
+});
+
+elements.recoveryInput.addEventListener("keydown", (event) => {
+  if (event.isComposing || event.repeat) return;
+  if (event.key === "Escape") {
+    event.preventDefault();
+    elements.gateDetails.open = false;
+    elements.gateDetails.querySelector("summary")?.focus();
+  } else if (event.key === "Enter" && !event.shiftKey) {
+    event.preventDefault();
+    void recoveryFlow();
+  }
 });
 
 elements.recoverySubmit.addEventListener("click", () => {

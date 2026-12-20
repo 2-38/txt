@@ -29,11 +29,12 @@ async function waitForSync(page: Page): Promise<void> {
 }
 
 /** Opens the recovery form on the gate and submits a key. */
-async function submitRecoveryKey(page: Page, recoveryKey: string): Promise<void> {
+async function submitRecoveryKey(page: Page, recoveryKey: string, via: "button" | "keyboard" = "button"): Promise<void> {
   await page.goto(BASE);
   await page.locator("#gate-details summary").click();
   await page.locator("#recovery-input").fill(recoveryKey);
-  await page.locator("#recovery-submit").click();
+  if (via === "keyboard") await page.locator("#recovery-input").press("Enter");
+  else await page.locator("#recovery-submit").click();
 }
 
 test("spec: 復旧キーだけで別の端末から開き、新しいパスキーと復旧キーへ切り替わる", async ({ page, browser }) => {
@@ -52,10 +53,12 @@ test("spec: 復旧キーだけで別の端末から開き、新しいパスキ�
   const otherContext = await browser.newContext({ locale: "ja-JP" });
   const other = await otherContext.newPage();
   const { client, authenticatorId } = await installVirtualAuthenticator(other, { hasPrf: true });
-  await submitRecoveryKey(other, recoveryKey);
+  await submitRecoveryKey(other, recoveryKey, "keyboard");
 
   // The replacement key is shown before the sheet opens.
   await expect(other.getByText("復旧キーを保存してください")).toBeVisible({ timeout: 30000 });
+  await expect(other.locator("#recovery-submit")).toBeDisabled();
+  await expect(other.locator("#recovery-input")).not.toBeEditable();
   // Nothing is committed until the new key is confirmed: the first device's
   // session (and with it the old passkey and recovery key) is still valid.
   expect(await page.evaluate(async () => (await fetch("/api/v1/session", { credentials: "same-origin" })).status)).toBe(200);
@@ -95,6 +98,8 @@ test("spec: 復旧キーだけで別の端末から開き、新しいパスキ�
   await submitRecoveryKey(third, recoveryKey);
   await expect(third.locator("#gate-footnote")).toHaveAttribute("data-state", "error", { timeout: 30000 });
   await expect(third.locator("#app")).toBeHidden();
+  await expect(third.locator("#recovery-submit")).toBeEnabled();
+  await expect(third.locator("#recovery-input")).toBeEditable();
 
   await thirdContext.close();
   await otherContext.close();

@@ -229,6 +229,7 @@ export class Editor {
         // Keep the editing surface free of spellcheck/autocorrect rewriting:
         // those are app-controllable automatic replacements (spec §9.4).
         spellcheck: "false",
+        writingsuggestions: "false",
         autocorrect: "off",
         autocapitalize: "off",
         translate: "no",
