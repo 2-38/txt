@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@simplewebauthn/server": "^14.1.0",
-    "hono": "^5.0.1"
+    "@simplewebauthn/server": "^14.2.1",
+    "hono": "^5.0.3"
   }
 }
