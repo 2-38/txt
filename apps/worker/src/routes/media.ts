@@ -110,7 +110,8 @@ routes.put("/uploads/:id/parts/:partNumber", async (c) => {
   const auth = await requireAuth(c);
   assertWriteRequestAllowed(c.req.raw, auth.via, c.env);
   const media = await loadUpload(c.env, c.req.param("id"), auth.accountId);
-  const partNumber = Number(c.req.param("partNumber"));
+  const partNumberRaw = c.req.param("partNumber");
+  const partNumber = /^[1-9]\d*$/.test(partNumberRaw) ? Number(partNumberRaw) : Number.NaN;
   if (!Number.isSafeInteger(partNumber) || partNumber < 1) {
     return c.json({ error: { code: "BAD_REQUEST", message: "invalid part number" } }, 400);
   }
