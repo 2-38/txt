@@ -10,7 +10,11 @@
 import { SELF, createExecutionContext, env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { encodeBase64Url } from "../../apps/worker/src/document/store.ts";
+import {
+  decodeBase64Url as decodeWireBase64Url,
+  encodeBase64Url,
+  parseDocumentUpdate,
+} from "../../apps/worker/src/document/store.ts";
 import { clientNetwork } from "../../apps/worker/src/context.ts";
 import worker from "../../apps/worker/src/index.ts";
 import type { Env } from "../../apps/worker/src/types.ts";
@@ -1077,6 +1081,18 @@ describe("media upload", () => {
     const mediaId = await startUpload(2048);
     expect(mediaId).toBeTruthy();
 
+    for (const nonCanonical of ["01", "1e0", "1.0", "+1"]) {
+      const badPart = await SELF.fetch(
+        `${BASE}/api/v1/media/uploads/${mediaId}/parts/${nonCanonical}`,
+        {
+          method: "PUT",
+          headers: partHeaders(),
+          body: new Uint8Array(2048),
+        },
+      );
+      expect.soft(badPart.status, `partNumber=${nonCanonical}`).toBe(400);
+    }
+
     const tooBig = await postJson(
       "/api/v1/media/uploads",
       {
@@ -1948,5 +1964,43 @@ describe("hardening: request classification", () => {
     expect.soft(response.status).toBe(200);
     expect.soft(response.headers.get("cache-control")).toBe("private, no-store");
     expect(response.headers.get("content-security-policy")).toContain("default-src 'none'");
+  });
+
+  it("spec: document wire decoder enforces padding-free canonical base64url and strict UUIDs", async () => {
+    const validNonce = encodeBase64Url(new Uint8Array(12));
+    expect(decodeWireBase64Url(validNonce, "nonce", 12).byteLength).toBe(12);
+
+    // Reject standard base64 (+, /), '=' padding, whitespace, and non-canonical trailing bits
+    for (const bad of [
+      "AA==",
+      "ab+c",
+      "ab/c",
+      "AA AA",
+      "AA\nAA",
+      "AB", // 2 chars (1 byte) with non-zero trailing 4 bits
+      "AAF", // 3 chars (2 bytes) with non-zero trailing 2 bits
+    ]) {
+      expect(() => decodeWireBase64Url(bad, "ciphertext"), `input=${JSON.stringify(bad)}`).toThrowError(
+        expect.objectContaining({ status: 422 }),
+      );
+    }
+
+    // Reject 36-char hyphen/hex strings that are not valid UUIDs in referencedMediaIds
+    const req = new Request(`${BASE}/api/v1/document`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        mutationId: crypto.randomUUID(),
+        formatVersion: 1,
+        keyVersion: 1,
+        encryptedRevision: 1,
+        nonce: validNonce,
+        ciphertext: encodeBase64Url(new Uint8Array([1, 2, 3, 4])),
+        referencedMediaIds: ["------------------------------------"],
+      }),
+    });
+    await expect(
+      parseDocumentUpdate(req, crypto.randomUUID(), crypto.randomUUID()),
+    ).rejects.toMatchObject({ status: 422 });
   });
 });

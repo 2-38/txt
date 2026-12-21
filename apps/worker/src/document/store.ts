@@ -45,6 +45,8 @@ export interface DocumentUpdate {
 }
 
 const MAX_CIPHERTEXT_BYTES = 2_097_152; // 2MiB request budget (spec §11.1)
+const BASE64URL_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 
 export function etagFor(row: { id: string; sync_epoch: number; revision: number }): string {
   return `"d-${row.id}-e-${row.sync_epoch}-r${row.revision}"`;
@@ -89,8 +91,19 @@ export function decodeBase64Url(input: unknown, field: string, expectedLength?: 
   if (typeof input !== "string") {
     throw unprocessable(`field ${field} must be base64url`);
   }
+  const rem = input.length % 4;
+  if (/[^A-Za-z0-9_-]/.test(input) || rem === 1) {
+    throw unprocessable(`field ${field} is not valid base64url`);
+  }
+  if (rem === 2 || rem === 3) {
+    const lastIdx = BASE64URL_ALPHABET.indexOf(input[input.length - 1] as string);
+    const mask = rem === 2 ? 0x0f : 0x03;
+    if ((lastIdx & mask) !== 0) {
+      throw unprocessable(`field ${field} is not canonical base64url`);
+    }
+  }
   const normalized = input.replace(/-/g, "+").replace(/_/g, "/");
-  const padded = normalized + "=".repeat((4 - (normalized.length % 4)) % 4);
+  const padded = normalized + "=".repeat((4 - rem) % 4);
   let binary: string;
   try {
     binary = atob(padded);
@@ -136,7 +149,7 @@ export async function parseDocumentUpdate(
 ): Promise<ParsedUpdate> {
   const body = await readJson<Record<string, unknown>>(request, MAX_CIPHERTEXT_BYTES);
   const mutationId = requireString(body.mutationId, "mutationId", 64);
-  if (!/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(mutationId)) {
+  if (!UUID_RE.test(mutationId)) {
     throw unprocessable("mutationId must be a UUID");
   }
   const formatVersion = requireInt(body.formatVersion, "formatVersion", 255);
@@ -158,7 +171,7 @@ export async function parseDocumentUpdate(
   }
   const referencedMediaIds: string[] = [];
   for (const value of referencedRaw) {
-    if (typeof value !== "string" || !/^[0-9a-fA-F-]{36}$/.test(value)) {
+    if (typeof value !== "string" || !UUID_RE.test(value)) {
       throw unprocessable("referencedMediaIds contains an invalid id");
     }
     referencedMediaIds.push(value);
