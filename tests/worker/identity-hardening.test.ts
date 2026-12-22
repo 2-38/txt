@@ -258,6 +258,8 @@ async function createActiveAccount() {
   expect(verifyRes.status).toBe(200);
   const cookie = cookieFrom(verifyRes);
 
+  const recoveryAuth = crypto.getRandomValues(new Uint8Array(32));
+  const recoveryAuthHash = new Uint8Array(await crypto.subtle.digest("SHA-256", recoveryAuth));
   const bootstrapId = crypto.randomUUID();
   const bootRes = await postJson(
     "/api/v1/bootstrap",
@@ -274,7 +276,7 @@ async function createActiveAccount() {
       recovery: {
         recoveryVersion: 1,
         keyVersion: 1,
-        authHash32: b64url(crypto.getRandomValues(new Uint8Array(32))),
+        authHash32: b64url(recoveryAuthHash),
         nonce: b64url(crypto.getRandomValues(new Uint8Array(12))),
         wrappedKey: b64url(crypto.getRandomValues(new Uint8Array(48))),
       },
@@ -298,6 +300,8 @@ async function createActiveAccount() {
     cookie,
     headers,
     bootstrapId,
+    recoveryAuth,
+    recoveryAuthHash,
   };
 }
 
@@ -342,6 +346,56 @@ function makeEnvelope() {
     wrapSalt32: b64url(crypto.getRandomValues(new Uint8Array(32))),
     nonce: b64url(crypto.getRandomValues(new Uint8Array(12))),
     wrappedKey: b64url(crypto.getRandomValues(new Uint8Array(48))),
+  };
+}
+
+function makeRecoveryRecord(version = 2) {
+  const authHash = crypto.getRandomValues(new Uint8Array(32));
+  const wrappedKey = crypto.getRandomValues(new Uint8Array(48));
+  return {
+    authHash,
+    wrappedKey,
+    dto: {
+      recoveryVersion: version,
+      keyVersion: 1,
+      authHash32: b64url(authHash),
+      nonce: b64url(crypto.getRandomValues(new Uint8Array(12))),
+      wrappedKey: b64url(wrappedKey),
+    },
+  };
+}
+
+async function startRecoverySession(account: Awaited<ReturnType<typeof createActiveAccount>>) {
+  const startRes = await postJson(
+    "/api/v1/recovery/start",
+    { accountId: account.accountId, recoveryAuth: b64url(account.recoveryAuth) },
+    account.headers,
+  );
+  expect(startRes.status).toBe(200);
+  return cookieFrom(startRes);
+}
+
+async function prepareRecoveryComplete(
+  account: Awaited<ReturnType<typeof createActiveAccount>>,
+  recoveryCookie: string,
+  operationId: string,
+) {
+  const optRes = await postJson("/api/v1/recovery/options", {}, account.headers, recoveryCookie);
+  expect(optRes.status).toBe(200);
+  const { options } = (await optRes.json()) as { options: { challenge: string } };
+  const replacementCred = await createCredential();
+  const regResp = await registrationResponse(replacementCred, options.challenge);
+  const recoveryRec = makeRecoveryRecord(2);
+  return {
+    credential: replacementCred,
+    recoveryRec,
+    payload: {
+      operationId,
+      userHandle: b64url(account.userHandle),
+      response: regResp,
+      envelope: makeEnvelope(),
+      recovery: recoveryRec.dto,
+    },
   };
 }
 
@@ -442,5 +496,182 @@ describe("identity operation isolation and credential hardening", () => {
       accountB.cookie,
     );
     expect(kindCollisionRes.status).toBe(409);
+  });
+
+  it("rejects /credentials/activate replay after the credential has been revoked", async () => {
+    const account = await createActiveAccount();
+    await performStepUp(account);
+
+    const extra = await createCredential();
+    expect((await addPendingCredential(account, extra)).status).toBe(201);
+
+    const opId = crypto.randomUUID();
+    const envelope = makeEnvelope();
+    const first = await postJson(
+      "/api/v1/credentials/activate",
+      { credentialId: extra.credentialId, operationId: opId, envelope },
+      account.headers,
+      account.cookie,
+    );
+    expect(first.status).toBe(200);
+
+    const delRes = await SELF.fetch(
+      `${BASE}/api/v1/credentials/${encodeURIComponent(extra.credentialId)}`,
+      {
+        method: "DELETE",
+        headers: { ...account.headers, cookie: account.cookie },
+      },
+    );
+    expect(delRes.status).toBe(200);
+
+    // Replaying the completed activation operation MUST NOT report status: "active"
+    const replayAfterRevoke = await postJson(
+      "/api/v1/credentials/activate",
+      { credentialId: extra.credentialId, operationId: opId, envelope },
+      account.headers,
+      account.cookie,
+    );
+    expect(replayAfterRevoke.status).toBe(409);
+
+    const credRow = await TEST_ENV.DB.prepare(
+      `SELECT status FROM credentials WHERE credential_id = ?1`,
+    )
+      .bind(extra.credentialId)
+      .first<{ status: string }>();
+    expect(credRow?.status).toBe("revoked");
+  });
+
+  it("rolls back losing same-account /recovery/complete race when operationId conflicts", async () => {
+    const account = await createActiveAccount();
+    const recoveryCookie = await startRecoverySession(account);
+    const sharedOpId = crypto.randomUUID();
+
+    const firstAttempt = await prepareRecoveryComplete(account, recoveryCookie, sharedOpId);
+    const secondAttempt = await prepareRecoveryComplete(account, recoveryCookie, sharedOpId);
+
+    const [res1, res2] = await Promise.all([
+      postJson("/api/v1/recovery/complete", firstAttempt.payload, account.headers, recoveryCookie),
+      postJson("/api/v1/recovery/complete", secondAttempt.payload, account.headers, recoveryCookie),
+    ]);
+
+    const statuses = [res1.status, res2.status].sort((a, b) => a - b);
+    expect(statuses).toEqual([201, 409]);
+
+    const winner = res1.status === 201 ? firstAttempt : secondAttempt;
+    const loser = res1.status === 201 ? secondAttempt : firstAttempt;
+    const winnerRes = res1.status === 201 ? res1 : res2;
+    expect(await winnerRes.json()).toEqual({
+      ok: true,
+      operationId: sharedOpId,
+      credentialId: winner.credential.credentialId,
+    });
+
+    // Winner's credential is active; loser's credential was rolled back and never persisted
+    const winnerCred = await TEST_ENV.DB.prepare(
+      `SELECT status FROM credentials WHERE credential_id = ?1`,
+    )
+      .bind(winner.credential.credentialId)
+      .first<{ status: string }>();
+    const loserCred = await TEST_ENV.DB.prepare(
+      `SELECT status FROM credentials WHERE credential_id = ?1`,
+    )
+      .bind(loser.credential.credentialId)
+      .first<{ status: string }>();
+    expect(winnerCred?.status).toBe("active");
+    expect(loserCred).toBeNull();
+
+    // Recovery record and completed operation belong strictly to the winner
+    const recoveryRow = await TEST_ENV.DB.prepare(
+      `SELECT auth_hash32 FROM recovery WHERE account_id = ?1`,
+    )
+      .bind(account.accountId)
+      .first<{ auth_hash32: ArrayBuffer }>();
+    expect(b64url(recoveryRow!.auth_hash32)).toBe(b64url(winner.recoveryRec.authHash));
+
+    const opRow = await TEST_ENV.DB.prepare(
+      `SELECT account_id, state, result FROM operations WHERE id = ?1`,
+    )
+      .bind(sharedOpId)
+      .first<{ account_id: string; state: string; result: string }>();
+    expect(opRow?.account_id).toBe(account.accountId);
+    expect(opRow?.state).toBe("completed");
+    expect(JSON.parse(opRow!.result)).toEqual({ credentialId: winner.credential.credentialId });
+
+    // Replaying the winner's exact payload succeeds idempotently
+    const replay = await postJson(
+      "/api/v1/recovery/complete",
+      winner.payload,
+      account.headers,
+      recoveryCookie,
+    );
+    expect(replay.status).toBe(200);
+    expect(await replay.json()).toEqual({
+      ok: true,
+      operationId: sharedOpId,
+      replayed: true,
+    });
+  });
+
+  it("rolls back cross-account /recovery/complete race when another account claims the operationId", async () => {
+    const accountA = await createActiveAccount();
+    const accountB = await createActiveAccount();
+    const cookieA = await startRecoverySession(accountA);
+    const cookieB = await startRecoverySession(accountB);
+    const sharedOpId = crypto.randomUUID();
+
+    const attemptA = await prepareRecoveryComplete(accountA, cookieA, sharedOpId);
+    const attemptB = await prepareRecoveryComplete(accountB, cookieB, sharedOpId);
+
+    const [resA, resB] = await Promise.all([
+      postJson("/api/v1/recovery/complete", attemptA.payload, accountA.headers, cookieA),
+      postJson("/api/v1/recovery/complete", attemptB.payload, accountB.headers, cookieB),
+    ]);
+
+    const statuses = [resA.status, resB.status].sort((a, b) => a - b);
+    expect(statuses).toEqual([201, 404]);
+
+    const winnerAcc = resA.status === 201 ? accountA : accountB;
+    const winnerAttempt = resA.status === 201 ? attemptA : attemptB;
+    const loserAcc = resA.status === 201 ? accountB : accountA;
+    const loserAttempt = resA.status === 201 ? attemptB : attemptA;
+
+    // Losing account MUST remain completely untouched (atomic rollback)
+    const loserOrigCred = await TEST_ENV.DB.prepare(
+      `SELECT status FROM credentials WHERE credential_id = ?1`,
+    )
+      .bind(loserAcc.credential.credentialId)
+      .first<{ status: string }>();
+    const loserNewCred = await TEST_ENV.DB.prepare(
+      `SELECT status FROM credentials WHERE credential_id = ?1`,
+    )
+      .bind(loserAttempt.credential.credentialId)
+      .first<{ status: string }>();
+    const loserRecovery = await TEST_ENV.DB.prepare(
+      `SELECT auth_hash32 FROM recovery WHERE account_id = ?1`,
+    )
+      .bind(loserAcc.accountId)
+      .first<{ auth_hash32: ArrayBuffer }>();
+    const loserAccountRow = await TEST_ENV.DB.prepare(
+      `SELECT auth_epoch FROM accounts WHERE id = ?1`,
+    )
+      .bind(loserAcc.accountId)
+      .first<{ auth_epoch: number }>();
+
+    expect(loserOrigCred?.status).toBe("active");
+    expect(loserNewCred).toBeNull();
+    expect(b64url(loserRecovery!.auth_hash32)).toBe(b64url(loserAcc.recoveryAuthHash));
+    expect(loserAccountRow?.auth_epoch).toBe(0);
+
+    // Winning account has its operation row persisted and matching its new credential
+    const opRow = await TEST_ENV.DB.prepare(
+      `SELECT account_id, state, result FROM operations WHERE id = ?1`,
+    )
+      .bind(sharedOpId)
+      .first<{ account_id: string; state: string; result: string }>();
+    expect(opRow?.account_id).toBe(winnerAcc.accountId);
+    expect(opRow?.state).toBe("completed");
+    expect(JSON.parse(opRow!.result)).toEqual({
+      credentialId: winnerAttempt.credential.credentialId,
+    });
   });
 });

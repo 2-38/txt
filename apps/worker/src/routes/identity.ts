@@ -43,6 +43,36 @@ import { decodeBase64Url, encodeBase64Url } from "../document/store.ts";
 
 const routes = new Hono<AppBindings>();
 
+function isUniqueConstraintError(error: unknown): boolean {
+  const parts: string[] = [];
+  if (error instanceof Error) {
+    parts.push(error.message);
+    if (error.cause instanceof Error) parts.push(error.cause.message);
+    else if (error.cause !== undefined) parts.push(String(error.cause));
+  } else {
+    parts.push(String(error));
+  }
+  return /UNIQUE constraint failed|PRIMARY KEY constraint failed|SQLITE_CONSTRAINT/i.test(
+    parts.join(" "),
+  );
+}
+
+function resolveExistingRecoveryOp(
+  op: { kind: string; account_id: string; payload_hash32: ArrayBuffer; state: string },
+  accountId: string,
+  payloadHash: Uint8Array,
+): "completed" | "pending" {
+  if (op.account_id !== accountId) {
+    throw notFound("operation not found");
+  }
+  if (op.kind !== "recovery" || !bytesEqual(new Uint8Array(op.payload_hash32), payloadHash)) {
+    throw conflict("operationId reused with a different payload");
+  }
+  if (op.state === "completed") return "completed";
+  if (op.state === "pending") return "pending";
+  throw conflict("recovery operation has already failed");
+}
+
 /* ------------------------------------------------------------------ */
 /* POST /api/v1/bootstrap                                              */
 /* ------------------------------------------------------------------ */
@@ -488,7 +518,13 @@ routes.post("/credentials/activate", async (c) => {
       throw conflict("operationId reused with a different payload");
     }
     if (existingOp.state === "completed") {
-      return c.json({ ok: true, credentialId, status: "active", replayed: true });
+      if (credential.status === "revoked") {
+        throw conflict("credential is revoked");
+      }
+      if (credential.status !== "active") {
+        throw conflict("credential is not active");
+      }
+      return c.json({ ok: true, credentialId, status: credential.status, replayed: true });
     }
   }
 
@@ -727,22 +763,17 @@ routes.post("/recovery/complete", async (c) => {
   const payloadHash = await sha256(
     new TextEncoder().encode(JSON.stringify({ operationId, response: dto, envelope, newRecovery })),
   );
-  const existingOp = await c.env.DB.prepare(
-    `SELECT kind, account_id, payload_hash32, state FROM operations WHERE id = ?1`,
-  )
-    .bind(operationId)
-    .first<{ kind: string; account_id: string; payload_hash32: ArrayBuffer; state: string }>();
+  const payloadHashBuf = payloadHash.buffer as ArrayBuffer;
+  const loadOperation = () =>
+    c.env.DB.prepare(
+      `SELECT kind, account_id, payload_hash32, state FROM operations WHERE id = ?1`,
+    )
+      .bind(operationId)
+      .first<{ kind: string; account_id: string; payload_hash32: ArrayBuffer; state: string }>();
+
+  const existingOp = await loadOperation();
   if (existingOp) {
-    if (existingOp.account_id !== auth.accountId) {
-      throw notFound("operation not found");
-    }
-    if (
-      existingOp.kind !== "recovery" ||
-      !bytesEqual(new Uint8Array(existingOp.payload_hash32), payloadHash)
-    ) {
-      throw conflict("operationId reused with a different payload");
-    }
-    if (existingOp.state === "completed") {
+    if (resolveExistingRecoveryOp(existingOp, auth.accountId, payloadHash) === "completed") {
       c.header("set-cookie", promotedCookie);
       return c.json({ ok: true, operationId, replayed: true });
     }
@@ -767,17 +798,30 @@ routes.post("/recovery/complete", async (c) => {
   const now = nowMs();
   const nextEpoch = account.auth_epoch + 1;
 
-  await c.env.DB.batch([
-    c.env.DB.prepare(
-      `INSERT INTO operations (id, kind, account_id, payload_hash32, state, result, created_at, updated_at)
-       VALUES (?1, 'recovery', ?2, ?3, 'pending', '{}', ?4, ?4)
-       ON CONFLICT(id) DO NOTHING`,
-    ).bind(operationId, auth.accountId, payloadHash.buffer as ArrayBuffer, now),
+  // Claim the operation row unconditionally (plain INSERT) when `!existingOp` so
+  // any concurrent race on `operations.id` rolls back the entire D1 batch before
+  // mutating credentials, recovery records, or sessions. Guard every mutation on
+  // the matching pending operation owned by this account/kind/payloadHash so even
+  // concurrent resumes of a pending row cannot apply conflicting writes.
+  const opClaimed = (opIdParam: string, accountParam: string, hashParam: string) =>
+    `EXISTS (SELECT 1 FROM operations WHERE id = ${opIdParam} AND account_id = ${accountParam} AND kind = 'recovery' AND payload_hash32 = ${hashParam} AND state = 'pending')`;
+
+  const statements: D1PreparedStatement[] = [];
+  if (!existingOp) {
+    statements.push(
+      c.env.DB.prepare(
+        `INSERT INTO operations (id, kind, account_id, payload_hash32, state, result, created_at, updated_at)
+         VALUES (?1, 'recovery', ?2, ?3, 'pending', '{}', ?4, ?4)`,
+      ).bind(operationId, auth.accountId, payloadHashBuf, now),
+    );
+  }
+  statements.push(
     c.env.DB.prepare(
       `INSERT INTO credentials
          (credential_id, account_id, public_key, counter, transports, backup_eligible,
           backup_state, device_type, status, created_at)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'active', ?9)`,
+       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'active', ?9
+        WHERE ${opClaimed("?10", "?2", "?11")}`,
     ).bind(
       verified.credentialId,
       auth.accountId,
@@ -788,11 +832,14 @@ routes.post("/recovery/complete", async (c) => {
       verified.backedUp ? 1 : 0,
       verified.deviceType,
       now,
+      operationId,
+      payloadHashBuf,
     ),
     c.env.DB.prepare(
       `INSERT INTO key_envelopes
          (credential_id, account_id, format_version, key_version, wrap_salt32, nonce, wrapped_key, created_at)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)`,
+       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
+        WHERE ${opClaimed("?9", "?2", "?10")}`,
     ).bind(
       verified.credentialId,
       auth.accountId,
@@ -802,11 +849,13 @@ routes.post("/recovery/complete", async (c) => {
       nonce,
       wrappedKey,
       now,
+      operationId,
+      payloadHashBuf,
     ),
     c.env.DB.prepare(
       `UPDATE recovery SET recovery_version = ?2, key_version = ?3, auth_hash32 = ?4,
               nonce = ?5, wrapped_key = ?6, created_at = ?7
-        WHERE account_id = ?1`,
+        WHERE account_id = ?1 AND ${opClaimed("?8", "?1", "?9")}`,
     ).bind(
       auth.accountId,
       recoveryVersion,
@@ -815,29 +864,75 @@ routes.post("/recovery/complete", async (c) => {
       recoveryNonce,
       recoveryWrapped,
       now,
+      operationId,
+      payloadHashBuf,
     ),
     c.env.DB.prepare(
       `UPDATE credentials SET status = 'revoked'
-        WHERE account_id = ?1 AND credential_id != ?2`,
-    ).bind(auth.accountId, verified.credentialId),
+        WHERE account_id = ?1 AND credential_id != ?2 AND ${opClaimed("?3", "?1", "?4")}`,
+    ).bind(auth.accountId, verified.credentialId, operationId, payloadHashBuf),
     c.env.DB.prepare(
       `UPDATE sessions SET revoked_at = ?2
-        WHERE account_id = ?1 AND sid != ?3 AND revoked_at IS NULL`,
-    ).bind(auth.accountId, now, auth.session.sid),
-    c.env.DB.prepare(`UPDATE accounts SET auth_epoch = ?2 WHERE id = ?1`).bind(
-      auth.accountId,
-      nextEpoch,
-    ),
+        WHERE account_id = ?1 AND sid != ?3 AND revoked_at IS NULL AND ${opClaimed("?4", "?1", "?5")}`,
+    ).bind(auth.accountId, now, auth.session.sid, operationId, payloadHashBuf),
+    c.env.DB.prepare(
+      `UPDATE accounts SET auth_epoch = ?2
+        WHERE id = ?1 AND ${opClaimed("?3", "?1", "?4")}`,
+    ).bind(auth.accountId, nextEpoch, operationId, payloadHashBuf),
     c.env.DB.prepare(
       `UPDATE sessions SET auth_epoch = ?2, scope = 'active',
               absolute_expires_at = ?3, idle_expires_at = ?4
-        WHERE sid = ?1`,
-    ).bind(auth.session.sid, nextEpoch, now + ABSOLUTE_TTL_MS, now + IDLE_TTL_MS),
+        WHERE sid = ?1 AND ${opClaimed("?5", "?6", "?7")}`,
+    ).bind(
+      auth.session.sid,
+      nextEpoch,
+      now + ABSOLUTE_TTL_MS,
+      now + IDLE_TTL_MS,
+      operationId,
+      auth.accountId,
+      payloadHashBuf,
+    ),
     c.env.DB.prepare(
       `UPDATE operations SET state = 'completed', result = ?2, updated_at = ?3
-        WHERE id = ?1 AND account_id = ?4`,
-    ).bind(operationId, JSON.stringify({ credentialId: verified.credentialId }), now, auth.accountId),
-  ]);
+        WHERE id = ?1 AND account_id = ?4 AND kind = 'recovery' AND payload_hash32 = ?5 AND state = 'pending'`,
+    ).bind(
+      operationId,
+      JSON.stringify({ credentialId: verified.credentialId }),
+      now,
+      auth.accountId,
+      payloadHashBuf,
+    ),
+  );
+
+  let batchResults: D1Result[];
+  try {
+    batchResults = await c.env.DB.batch(statements);
+  } catch (err) {
+    if (!isUniqueConstraintError(err)) throw err;
+    const racedOp = await loadOperation();
+    if (racedOp) {
+      if (resolveExistingRecoveryOp(racedOp, auth.accountId, payloadHash) === "completed") {
+        c.header("set-cookie", promotedCookie);
+        return c.json({ ok: true, operationId, replayed: true });
+      }
+      throw conflict("recovery operation already in progress");
+    }
+    const existingCred = await loadCredential(c.env, verified.credentialId);
+    if (existingCred) {
+      throw conflict("credential already registered");
+    }
+    throw err;
+  }
+
+  const completedResult = batchResults[batchResults.length - 1];
+  if ((completedResult?.meta.changes ?? 0) !== 1) {
+    const racedOp = await loadOperation();
+    if (racedOp && resolveExistingRecoveryOp(racedOp, auth.accountId, payloadHash) === "completed") {
+      c.header("set-cookie", promotedCookie);
+      return c.json({ ok: true, operationId, replayed: true });
+    }
+    throw conflict("recovery operation could not be committed");
+  }
 
   c.header("set-cookie", promotedCookie);
   return c.json({ ok: true, operationId, credentialId: verified.credentialId }, 201);
