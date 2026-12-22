@@ -103,21 +103,24 @@ routes.post("/bootstrap", async (c) => {
   );
 
   const existing = await c.env.DB.prepare(
-    `SELECT id, account_id, payload_hash32, state FROM operations WHERE id = ?1 AND kind = 'bootstrap'`,
+    `SELECT id, kind, account_id, payload_hash32, state FROM operations WHERE id = ?1`,
   )
     .bind(bootstrapId)
-    .first<{ id: string; account_id: string; payload_hash32: ArrayBuffer; state: string }>();
+    .first<{
+      id: string;
+      kind: string;
+      account_id: string;
+      payload_hash32: ArrayBuffer;
+      state: string;
+    }>();
   if (existing) {
     if (existing.account_id !== auth.accountId) throw notFound("bootstrap not found");
-    const same = (() => {
-      const left = new Uint8Array(existing.payload_hash32);
-      if (left.byteLength !== payloadHash.byteLength) return false;
-      for (let i = 0; i < left.byteLength; i++) {
-        if (left[i] !== payloadHash[i]) return false;
-      }
-      return true;
-    })();
-    if (!same) throw conflict("bootstrapId reused with a different payload", "BOOTSTRAP_CONFLICT");
+    if (
+      existing.kind !== "bootstrap" ||
+      !bytesEqual(new Uint8Array(existing.payload_hash32), payloadHash)
+    ) {
+      throw conflict("bootstrapId reused with a different payload", "BOOTSTRAP_CONFLICT");
+    }
     if (existing.state === "completed") {
       return c.json({ ok: true, bootstrapId, documentId, replayed: true });
     }
@@ -227,7 +230,7 @@ routes.post("/bootstrap", async (c) => {
     // mutationId is the bootstrapId (spec §5.3).
     c.env.DB.prepare(
       `UPDATE operations SET state = 'completed', result = ?2, updated_at = ?3
-        WHERE id = ?1
+        WHERE id = ?1 AND account_id = ?4
           AND EXISTS (SELECT 1 FROM documents WHERE account_id = ?4 AND mutation_id = ?1)`,
     ).bind(bootstrapId, JSON.stringify({ documentId }), now, auth.accountId),
   ];
@@ -403,11 +406,12 @@ routes.post("/credentials/verify", async (c) => {
   });
 
   const now = nowMs();
-  await c.env.DB.prepare(
+  const inserted = await c.env.DB.prepare(
     `INSERT INTO credentials
        (credential_id, account_id, public_key, counter, transports, backup_eligible,
         backup_state, device_type, status, created_at)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'pending', ?9)`,
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'pending', ?9)
+     ON CONFLICT(credential_id) DO NOTHING`,
   )
     .bind(
       verified.credentialId,
@@ -421,6 +425,9 @@ routes.post("/credentials/verify", async (c) => {
       now,
     )
     .run();
+  if ((inserted.meta.changes ?? 0) !== 1) {
+    throw conflict("credential already registered");
+  }
 
   return c.json({ credentialId: verified.credentialId, status: "pending" }, 201);
 });
@@ -453,6 +460,38 @@ routes.post("/credentials/activate", async (c) => {
   if (!credential || credential.account_id !== auth.accountId) {
     throw notFound("credential not found");
   }
+
+  const now = nowMs();
+  const payloadHash = await sha256(
+    new TextEncoder().encode(JSON.stringify({ credentialId, envelope })),
+  );
+
+  const existingOp = await c.env.DB.prepare(
+    `SELECT id, kind, account_id, payload_hash32, state FROM operations WHERE id = ?1`,
+  )
+    .bind(operationId)
+    .first<{
+      id: string;
+      kind: string;
+      account_id: string;
+      payload_hash32: ArrayBuffer;
+      state: string;
+    }>();
+  if (existingOp) {
+    if (existingOp.account_id !== auth.accountId) {
+      throw notFound("operation not found");
+    }
+    if (
+      existingOp.kind !== "bootstrap" ||
+      !bytesEqual(new Uint8Array(existingOp.payload_hash32), payloadHash)
+    ) {
+      throw conflict("operationId reused with a different payload");
+    }
+    if (existingOp.state === "completed") {
+      return c.json({ ok: true, credentialId, status: "active", replayed: true });
+    }
+  }
+
   if (credential.status !== "pending") {
     throw conflict("credential is not pending");
   }
@@ -465,30 +504,7 @@ routes.post("/credentials/activate", async (c) => {
     throw notFound("envelope not found");
   }
 
-  const now = nowMs();
-  const payloadHash = await sha256(
-    new TextEncoder().encode(JSON.stringify({ credentialId, envelope })),
-  );
-
-  const existingOp = await c.env.DB.prepare(
-    `SELECT id, payload_hash32, state FROM operations WHERE id = ?1 AND kind = 'bootstrap'`,
-  )
-    .bind(operationId)
-    .first<{ id: string; payload_hash32: ArrayBuffer; state: string }>();
-  if (existingOp) {
-    const left = new Uint8Array(existingOp.payload_hash32);
-    const right = payloadHash;
-    let same = left.byteLength === right.byteLength;
-    if (same) {
-      for (let i = 0; i < left.byteLength; i++) {
-        if (left[i] !== right[i]) {
-          same = false;
-          break;
-        }
-      }
-    }
-    if (!same) throw conflict("operationId reused with a different payload");
-  } else {
+  if (!existingOp) {
     await c.env.DB.prepare(
       `INSERT INTO operations (id, kind, account_id, payload_hash32, state, result, created_at, updated_at)
        VALUES (?1, 'bootstrap', ?2, ?3, 'pending', '{}', ?4, ?4)`,
@@ -508,8 +524,9 @@ routes.post("/credentials/activate", async (c) => {
       `UPDATE credentials SET status = 'active' WHERE credential_id = ?1 AND account_id = ?2 AND status = 'pending'`,
     ).bind(credentialId, auth.accountId),
     c.env.DB.prepare(
-      `UPDATE operations SET state = 'completed', result = ?2, updated_at = ?3 WHERE id = ?1`,
-    ).bind(operationId, JSON.stringify({ credentialId }), now),
+      `UPDATE operations SET state = 'completed', result = ?2, updated_at = ?3
+        WHERE id = ?1 AND account_id = ?4`,
+    ).bind(operationId, JSON.stringify({ credentialId }), now, auth.accountId),
   ]);
 
   return c.json({ ok: true, credentialId, status: "active" });
@@ -711,13 +728,18 @@ routes.post("/recovery/complete", async (c) => {
     new TextEncoder().encode(JSON.stringify({ operationId, response: dto, envelope, newRecovery })),
   );
   const existingOp = await c.env.DB.prepare(
-    `SELECT payload_hash32, state FROM operations
-      WHERE id = ?1 AND kind = 'recovery' AND account_id = ?2`,
+    `SELECT kind, account_id, payload_hash32, state FROM operations WHERE id = ?1`,
   )
-    .bind(operationId, auth.accountId)
-    .first<{ payload_hash32: ArrayBuffer; state: string }>();
+    .bind(operationId)
+    .first<{ kind: string; account_id: string; payload_hash32: ArrayBuffer; state: string }>();
   if (existingOp) {
-    if (!bytesEqual(new Uint8Array(existingOp.payload_hash32), payloadHash)) {
+    if (existingOp.account_id !== auth.accountId) {
+      throw notFound("operation not found");
+    }
+    if (
+      existingOp.kind !== "recovery" ||
+      !bytesEqual(new Uint8Array(existingOp.payload_hash32), payloadHash)
+    ) {
       throw conflict("operationId reused with a different payload");
     }
     if (existingOp.state === "completed") {
@@ -748,7 +770,8 @@ routes.post("/recovery/complete", async (c) => {
   await c.env.DB.batch([
     c.env.DB.prepare(
       `INSERT INTO operations (id, kind, account_id, payload_hash32, state, result, created_at, updated_at)
-       VALUES (?1, 'recovery', ?2, ?3, 'pending', '{}', ?4, ?4)`,
+       VALUES (?1, 'recovery', ?2, ?3, 'pending', '{}', ?4, ?4)
+       ON CONFLICT(id) DO NOTHING`,
     ).bind(operationId, auth.accountId, payloadHash.buffer as ArrayBuffer, now),
     c.env.DB.prepare(
       `INSERT INTO credentials
@@ -811,8 +834,9 @@ routes.post("/recovery/complete", async (c) => {
         WHERE sid = ?1`,
     ).bind(auth.session.sid, nextEpoch, now + ABSOLUTE_TTL_MS, now + IDLE_TTL_MS),
     c.env.DB.prepare(
-      `UPDATE operations SET state = 'completed', result = ?2, updated_at = ?3 WHERE id = ?1`,
-    ).bind(operationId, JSON.stringify({ credentialId: verified.credentialId }), now),
+      `UPDATE operations SET state = 'completed', result = ?2, updated_at = ?3
+        WHERE id = ?1 AND account_id = ?4`,
+    ).bind(operationId, JSON.stringify({ credentialId: verified.credentialId }), now, auth.accountId),
   ]);
 
   c.header("set-cookie", promotedCookie);

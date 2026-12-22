@@ -89,6 +89,12 @@ describe("Web-only session transport", () => {
     expect(isAllowedOrigin("http://127.0.0.1:8799", devEnv)).toBe(true);
     expect(isAllowedOrigin("http://localhost:5173", devEnv)).toBe(true);
     expect(isAllowedOrigin("https://evil.example", devEnv)).toBe(false);
+    expect(isAllowedOrigin("http://localhost:8799@evil.example", devEnv)).toBe(false);
+    expect(isAllowedOrigin("http://127.0.0.1:8799@evil.example", devEnv)).toBe(false);
+    expect(isAllowedOrigin("http://localhost:8799.evil.example", devEnv)).toBe(false);
+    expect(isAllowedOrigin("http://localhost:8799/path", devEnv)).toBe(false);
+    expect(isAllowedOrigin("http://localhost:abc", devEnv)).toBe(false);
+    expect(isAllowedOrigin("http://localhost:", devEnv)).toBe(false);
   });
 
   it("requires both an allowed Origin and exact X-Txt-Request: 1 marker for cookie writes", () => {
