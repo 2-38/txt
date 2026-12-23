@@ -83,7 +83,18 @@ export function isAllowedOrigin(origin: string | null | undefined, env: Env): bo
   if (!origin) return false;
   if (origin === env.APP_ORIGIN) return true;
   if (!isDevelopmentEnv(env)) return false;
-  return origin.startsWith("http://localhost:") || origin.startsWith("http://127.0.0.1:");
+  let parsed: URL;
+  try {
+    parsed = new URL(origin);
+  } catch {
+    return false;
+  }
+  return (
+    parsed.origin === origin &&
+    parsed.protocol === "http:" &&
+    (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1") &&
+    parsed.port !== ""
+  );
 }
 
 /**
