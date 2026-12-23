@@ -674,4 +674,92 @@ describe("identity operation isolation and credential hardening", () => {
       credentialId: winnerAttempt.credential.credentialId,
     });
   });
+
+  it("does not activate or report success when the pending passkey is revoked mid-activation", async () => {
+    const account = await createActiveAccount();
+    await performStepUp(account);
+
+    const extra = await createCredential();
+    expect((await addPendingCredential(account, extra)).status).toBe(201);
+
+    const opId = crypto.randomUUID();
+    const envelope = makeEnvelope();
+
+    // Simulates DELETE /credentials/:id landing between the route's reads and
+    // its write batch: the revocation happens when the operation row is claimed.
+    const trigger = `race_revoke_${opId.replace(/-/g, "")}`;
+    await TEST_ENV.DB.exec(
+      `CREATE TRIGGER ${trigger} AFTER INSERT ON operations WHEN NEW.id = '${opId}' BEGIN ` +
+        `UPDATE credentials SET status = 'revoked' WHERE credential_id = '${extra.credentialId}'; END;`,
+    );
+    let res: Response;
+    try {
+      res = await postJson(
+        "/api/v1/credentials/activate",
+        { credentialId: extra.credentialId, operationId: opId, envelope },
+        account.headers,
+        account.cookie,
+      );
+    } finally {
+      await TEST_ENV.DB.exec(`DROP TRIGGER ${trigger}`);
+    }
+    expect(res.status).toBe(409);
+
+    const cred = await TEST_ENV.DB.prepare(
+      `SELECT status FROM credentials WHERE credential_id = ?1`,
+    )
+      .bind(extra.credentialId)
+      .first<{ status: string }>();
+    expect(cred?.status).toBe("revoked");
+
+    const envelopes = await TEST_ENV.DB.prepare(
+      `SELECT COUNT(*) AS n FROM key_envelopes WHERE credential_id = ?1`,
+    )
+      .bind(extra.credentialId)
+      .first<{ n: number }>();
+    expect(envelopes?.n).toBe(0);
+
+    const op = await TEST_ENV.DB.prepare(`SELECT state FROM operations WHERE id = ?1`)
+      .bind(opId)
+      .first<{ state: string }>();
+    expect(op?.state).toBe("pending");
+  });
+
+  it("refuses to activate a pending passkey that already holds a different key envelope", async () => {
+    const account = await createActiveAccount();
+    await performStepUp(account);
+
+    const extra = await createCredential();
+    expect((await addPendingCredential(account, extra)).status).toBe(201);
+
+    const stored = makeEnvelope();
+    await TEST_ENV.DB.prepare(
+      `INSERT INTO key_envelopes
+         (credential_id, account_id, format_version, key_version, wrap_salt32, nonce, wrapped_key, created_at)
+       VALUES (?1, ?2, 1, 1, ?3, ?4, ?5, ?6)`,
+    )
+      .bind(
+        extra.credentialId,
+        account.accountId,
+        decodeBase64Url(stored.wrapSalt32),
+        decodeBase64Url(stored.nonce),
+        decodeBase64Url(stored.wrappedKey),
+        Date.now(),
+      )
+      .run();
+
+    const res = await postJson(
+      "/api/v1/credentials/activate",
+      { credentialId: extra.credentialId, operationId: crypto.randomUUID(), envelope: makeEnvelope() },
+      account.headers,
+      account.cookie,
+    );
+    expect(res.status).toBe(409);
+    const cred = await TEST_ENV.DB.prepare(
+      `SELECT status FROM credentials WHERE credential_id = ?1`,
+    )
+      .bind(extra.credentialId)
+      .first<{ status: string }>();
+    expect(cred?.status).toBe("pending");
+  });
 });

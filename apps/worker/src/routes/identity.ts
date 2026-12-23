@@ -549,21 +549,50 @@ routes.post("/credentials/activate", async (c) => {
       .run();
   }
 
-  await c.env.DB.batch([
+  // A concurrent DELETE /credentials/:id can revoke the pending passkey after
+  // the reads above. Every statement is therefore guarded in SQL: the envelope
+  // is only stored for a credential that is still pending, the credential only
+  // becomes active while it holds exactly this envelope, and the operation only
+  // completes once that happened.
+  const results = await c.env.DB.batch([
     c.env.DB.prepare(
       `INSERT INTO key_envelopes
          (credential_id, account_id, format_version, key_version, wrap_salt32, nonce, wrapped_key, created_at)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
+        WHERE EXISTS (SELECT 1 FROM credentials
+                       WHERE credential_id = ?1 AND account_id = ?2 AND status = 'pending')
        ON CONFLICT(credential_id, key_version) DO NOTHING`,
     ).bind(credentialId, auth.accountId, formatVersion, keyVersion, wrapSalt, nonce, wrappedKey, now),
     c.env.DB.prepare(
-      `UPDATE credentials SET status = 'active' WHERE credential_id = ?1 AND account_id = ?2 AND status = 'pending'`,
-    ).bind(credentialId, auth.accountId),
+      `UPDATE credentials SET status = 'active'
+        WHERE credential_id = ?1 AND account_id = ?2 AND status = 'pending'
+          AND EXISTS (SELECT 1 FROM key_envelopes
+                       WHERE credential_id = ?1 AND account_id = ?2 AND key_version = ?3
+                         AND wrap_salt32 = ?4 AND nonce = ?5 AND wrapped_key = ?6)`,
+    ).bind(credentialId, auth.accountId, keyVersion, wrapSalt, nonce, wrappedKey),
     c.env.DB.prepare(
       `UPDATE operations SET state = 'completed', result = ?2, updated_at = ?3
-        WHERE id = ?1 AND account_id = ?4`,
-    ).bind(operationId, JSON.stringify({ credentialId }), now, auth.accountId),
+        WHERE id = ?1 AND account_id = ?4
+          AND EXISTS (SELECT 1 FROM credentials
+                       WHERE credential_id = ?5 AND account_id = ?4 AND status = 'active')
+          AND EXISTS (SELECT 1 FROM key_envelopes
+                       WHERE credential_id = ?5 AND account_id = ?4 AND key_version = ?6
+                         AND wrap_salt32 = ?7 AND nonce = ?8 AND wrapped_key = ?9)`,
+    ).bind(
+      operationId,
+      JSON.stringify({ credentialId }),
+      now,
+      auth.accountId,
+      credentialId,
+      keyVersion,
+      wrapSalt,
+      nonce,
+      wrappedKey,
+    ),
   ]);
+  if ((results[1]?.meta.changes ?? 0) !== 1 || (results[2]?.meta.changes ?? 0) !== 1) {
+    throw conflict("credential is no longer pending");
+  }
 
   return c.json({ ok: true, credentialId, status: "active" });
 });
