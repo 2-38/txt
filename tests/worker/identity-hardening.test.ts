@@ -762,4 +762,97 @@ describe("identity operation isolation and credential hardening", () => {
       .first<{ status: string }>();
     expect(cred?.status).toBe("pending");
   });
+
+  /** Bytes as a SQLite blob literal, for the triggers that stand in for a competing request. */
+  const blobLiteral = (b64: string) =>
+    `x'${Array.from(decodeBase64Url(b64), (b) => b.toString(16).padStart(2, "0")).join("")}'`;
+
+  /**
+   * Runs POST /credentials/activate while a trigger makes a competing request
+   * commit its activation (credential active + envelope stored + `winnerOpId`
+   * completed) right when this request claims its own operation row.
+   */
+  async function activateWithCompetingCommit(opts: {
+    account: Awaited<ReturnType<typeof createActiveAccount>>;
+    credentialId: string;
+    opId: string;
+    winnerOpId: string;
+    envelope: ReturnType<typeof makeEnvelope>;
+    winnerEnvelope: ReturnType<typeof makeEnvelope>;
+  }) {
+    const { account, credentialId, opId, winnerOpId, envelope, winnerEnvelope } = opts;
+    const trigger = `race_commit_${opId.replace(/-/g, "")}`;
+    const winnerHash = "x'" + "00".repeat(32) + "'";
+    const body = [
+      `INSERT INTO key_envelopes (credential_id, account_id, format_version, key_version, wrap_salt32, nonce, wrapped_key, created_at) ` +
+        `VALUES ('${credentialId}', '${account.accountId}', 1, 1, ${blobLiteral(winnerEnvelope.wrapSalt32)}, ${blobLiteral(winnerEnvelope.nonce)}, ${blobLiteral(winnerEnvelope.wrappedKey)}, 1);`,
+      `UPDATE credentials SET status = 'active' WHERE credential_id = '${credentialId}';`,
+      winnerOpId === opId
+        ? `UPDATE operations SET state = 'completed' WHERE id = '${opId}';`
+        : `INSERT INTO operations (id, kind, account_id, payload_hash32, state, result, created_at, updated_at) ` +
+          `VALUES ('${winnerOpId}', 'bootstrap', '${account.accountId}', ${winnerHash}, 'completed', '{}', 1, 1);`,
+    ].join(" ");
+    await TEST_ENV.DB.exec(
+      `CREATE TRIGGER ${trigger} AFTER INSERT ON operations WHEN NEW.id = '${opId}' BEGIN ${body} END;`,
+    );
+    try {
+      return await postJson(
+        "/api/v1/credentials/activate",
+        { credentialId, operationId: opId, envelope },
+        account.headers,
+        account.cookie,
+      );
+    } finally {
+      await TEST_ENV.DB.exec(`DROP TRIGGER ${trigger}`);
+    }
+  }
+
+  it("treats a concurrent resend of the same activation operation as success", async () => {
+    const account = await createActiveAccount();
+    await performStepUp(account);
+    const extra = await createCredential();
+    expect((await addPendingCredential(account, extra)).status).toBe(201);
+
+    const opId = crypto.randomUUID();
+    const envelope = makeEnvelope();
+    const res = await activateWithCompetingCommit({
+      account,
+      credentialId: extra.credentialId,
+      opId,
+      winnerOpId: opId,
+      envelope,
+      winnerEnvelope: envelope,
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      ok: true,
+      credentialId: extra.credentialId,
+      status: "active",
+      replayed: true,
+    });
+  });
+
+  it("does not complete a second operation for a credential another operation just activated", async () => {
+    const account = await createActiveAccount();
+    await performStepUp(account);
+    const extra = await createCredential();
+    expect((await addPendingCredential(account, extra)).status).toBe(201);
+
+    const envelope = makeEnvelope();
+    const opId = crypto.randomUUID();
+    const res = await activateWithCompetingCommit({
+      account,
+      credentialId: extra.credentialId,
+      opId,
+      winnerOpId: crypto.randomUUID(),
+      envelope,
+      winnerEnvelope: envelope,
+    });
+    expect(res.status).toBe(409);
+
+    const op = await TEST_ENV.DB.prepare(`SELECT state FROM operations WHERE id = ?1`)
+      .bind(opId)
+      .first<{ state: string }>();
+    expect(op?.state).toBe("pending");
+  });
 });

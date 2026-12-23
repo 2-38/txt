@@ -573,6 +573,7 @@ routes.post("/credentials/activate", async (c) => {
     c.env.DB.prepare(
       `UPDATE operations SET state = 'completed', result = ?2, updated_at = ?3
         WHERE id = ?1 AND account_id = ?4
+          AND (SELECT changes()) = 1
           AND EXISTS (SELECT 1 FROM credentials
                        WHERE credential_id = ?5 AND account_id = ?4 AND status = 'active')
           AND EXISTS (SELECT 1 FROM key_envelopes
@@ -591,6 +592,20 @@ routes.post("/credentials/activate", async (c) => {
     ),
   ]);
   if ((results[1]?.meta.changes ?? 0) !== 1 || (results[2]?.meta.changes ?? 0) !== 1) {
+    // `changes()` above ties the operation to this batch's own activation, so a
+    // 0-row result means someone else got there first. A concurrent resend of
+    // the very same operation is a success; anything else is a conflict.
+    const racedOp = await c.env.DB.prepare(
+      `SELECT o.state AS op_state, cr.status AS credential_status
+         FROM operations o, credentials cr
+        WHERE o.id = ?1 AND o.account_id = ?2 AND o.kind = 'bootstrap' AND o.payload_hash32 = ?3
+          AND cr.credential_id = ?4 AND cr.account_id = ?2`,
+    )
+      .bind(operationId, auth.accountId, payloadHash, credentialId)
+      .first<{ op_state: string; credential_status: string }>();
+    if (racedOp?.op_state === "completed" && racedOp.credential_status === "active") {
+      return c.json({ ok: true, credentialId, status: "active", replayed: true });
+    }
     throw conflict("credential is no longer pending");
   }
 
