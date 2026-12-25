@@ -6,10 +6,31 @@
  * onboarding layers (intro, one-time hints, empty-state hint).
  */
 
-import { pruneUnreferencedMedia, serializeDocument } from "../../../../packages/protocol/src/document.ts";
+import {
+  createEmptyDocument,
+  documentJsonBytes,
+  MAX_DOCUMENT_JSON_BYTES,
+  pruneUnreferencedMedia,
+  referencedMediaIds,
+  serializeDocument,
+  validateDocument,
+} from "../../../../packages/protocol/src/document.ts";
 import type { DocumentModel, MediaInfo } from "../../../../packages/protocol/src/document.ts";
+import {
+  buildArchiveMeta,
+  extractPlainText,
+  isEmptyDocumentModel,
+  serializeArchiveMeta,
+} from "../../../../packages/protocol/src/archive.ts";
+import type { ArchiveMeta } from "../../../../packages/protocol/src/archive.ts";
 import { api, ApiRequestError } from "./api.ts";
-import type { CredentialSummary, DocumentResponse, SessionSummary } from "./api.ts";
+import type {
+  ArchiveListResponse,
+  ArchiveSummary,
+  CredentialSummary,
+  DocumentResponse,
+  SessionSummary,
+} from "./api.ts";
 import { CryptoBridge } from "./crypto-bridge.ts";
 import { debugHookAllowed } from "./debug-hook.ts";
 import { clearAccountDrafts, clearDraft, loadDraft } from "./drafts.ts";
@@ -75,6 +96,14 @@ const elements = {
   dialogTitle: must<HTMLElement>("dialog-title"),
   dialogBody: must<HTMLElement>("dialog-body"),
   dialogActions: must<HTMLElement>("dialog-actions"),
+  archives: must<HTMLElement>("archives"),
+  archivesBack: must<HTMLButtonElement>("archives-back"),
+  archivesClose: must<HTMLButtonElement>("archives-close"),
+  archivesTitle: must<HTMLElement>("archives-title"),
+  archivesSubtitle: must<HTMLElement>("archives-subtitle"),
+  archivesActions: must<HTMLElement>("archives-actions"),
+  archivesBody: must<HTMLElement>("archives-body"),
+  archivesFooter: must<HTMLElement>("archives-footer"),
   toast: must<HTMLElement>("toast"),
 };
 
@@ -109,6 +138,8 @@ interface AppState {
   swGeneration: number;
   attaching: Map<string, AttachEntry>;
   objectUrls: Map<string, string>;
+  viewingArchiveMedia: Record<string, MediaInfo>;
+  archiveObjectUrls: Map<string, string>;
 }
 
 const state: AppState = {
@@ -123,6 +154,8 @@ const state: AppState = {
   swGeneration: 0,
   attaching: new Map(),
   objectUrls: new Map(),
+  viewingArchiveMedia: {},
+  archiveObjectUrls: new Map(),
 };
 
 /**
@@ -257,6 +290,10 @@ interface DialogAction extends ButtonTone {
   icon?: IconName;
   /** Menu rows only: draw a divider above this row. */
   separatorBefore?: boolean;
+  /** Disables the action button (e.g. menu item unavailable in current state). */
+  disabled?: boolean;
+  /** Menu rows only: secondary muted explanation below the label. */
+  hint?: string;
 }
 
 /**
@@ -397,18 +434,23 @@ function openDialog(options: DialogOptions): Promise<string> {
     };
     // Rebuilding the buttons each time prevents stale listeners from resolving
     // a later dialog with an earlier answer.
-    const buttons: HTMLButtonElement[] = [];
+    const buttons: Array<{ button: HTMLButtonElement; action: DialogAction }> = [];
     elements.dialogActions.replaceChildren(
       ...options.actions.flatMap((action) => {
         const button = isMenu ? menuItem(action) : document.createElement("button");
-        buttons.push(button);
+        buttons.push({ button, action });
         button.type = "button";
         if (!isMenu) {
           button.className = buttonClass(action);
           button.textContent = action.label;
         }
+        if (action.disabled) {
+          button.disabled = true;
+          button.setAttribute("aria-disabled", "true");
+        }
         button.dataset.value = action.value;
         button.addEventListener("click", () => {
+          if (action.disabled) return;
           // Resolve directly on the click: relying solely on the <dialog>
           // close event is fragile when the browser suppresses it.
           settle(action.value);
@@ -426,11 +468,13 @@ function openDialog(options: DialogOptions): Promise<string> {
     const guardLeft = guardUntil - performance.now();
     elements.dialogClose.disabled = guardLeft > 0;
     if (guardLeft > 0) {
-      for (const button of buttons) button.disabled = true;
+      for (const entry of buttons) entry.button.disabled = true;
       window.setTimeout(() => {
         // The focus is deliberately not moved to a button: a key that is
         // still held down would press it. Tab reaches the first one.
-        for (const button of buttons) button.disabled = false;
+        for (const entry of buttons) {
+          if (!entry.action.disabled) entry.button.disabled = false;
+        }
         if (openToken === dialogToken && !settled) elements.dialogClose.disabled = false;
       }, guardLeft);
     }
@@ -450,7 +494,36 @@ function openDialog(options: DialogOptions): Promise<string> {
  * a choice — least of all "save mine over the other device's copy" — so the
  * question is asked again until one of the two is picked.
  */
-async function askConflict(details: { local: DocumentModel; remote: DocumentModel }): Promise<"keep-local" | "use-remote"> {
+async function askConflict(details: {
+  local: DocumentModel;
+  remote: DocumentModel;
+  archivedReset?: boolean;
+}): Promise<"keep-local" | "use-remote"> {
+  if (details.archivedReset) {
+    const body = window.document.createElement("div");
+    body.append(
+      textParagraph(
+        t("別の端末またはタブで保管して白紙に戻されました。この画面の未保存内容を新しい白紙に書くか、破棄して白紙に合わせるか選んでください。"),
+      ),
+    );
+    const localLabel = window.document.createElement("p");
+    localLabel.textContent = t("この端末の内容");
+    const localPreview = window.document.createElement("pre");
+    const plain = extractPlainText(details.local);
+    localPreview.textContent = plain.length > 0 ? plain : serializeDocument(details.local);
+    body.append(localLabel, localPreview);
+    for (;;) {
+      const decision = await showDialog({
+        title: t("別端末で保管して白紙に戻されました"),
+        body,
+        actions: [
+          { label: t("今の未保存内容を新しい白紙に書く"), value: "keep-local", primary: true },
+          { label: t("破棄して白紙に合わせる"), value: "use-remote", primary: false },
+        ],
+      });
+      if (decision === "keep-local" || decision === "use-remote") return decision;
+    }
+  }
   const localPreview = window.document.createElement("pre");
   localPreview.textContent = serializeDocument(details.local);
   const remotePreview = window.document.createElement("pre");
@@ -494,9 +567,18 @@ function menuItem(action: DialogAction): HTMLButtonElement {
   const button = document.createElement("button");
   button.className = action.tone === "danger" ? "menu-item danger" : "menu-item";
   if (action.icon) button.append(icon(action.icon));
+  const textWrap = document.createElement("span");
+  textWrap.className = "menu-item-text";
   const label = document.createElement("span");
   label.textContent = action.label;
-  button.append(label);
+  textWrap.append(label);
+  if (action.hint) {
+    const hint = document.createElement("span");
+    hint.className = "menu-item-hint";
+    hint.textContent = action.hint;
+    textWrap.append(hint);
+  }
+  button.append(textWrap);
   return button;
 }
 
@@ -528,10 +610,40 @@ function downloadText(filename: string, text: string, host: HTMLElement): void {
 /* ------------------------------------------------------------------ */
 
 function mediaInfo(mediaId: string): MediaInfo | undefined {
-  return state.document.media[mediaId];
+  return state.document.media[mediaId] ?? state.viewingArchiveMedia?.[mediaId];
 }
 
-function renderMedia(mediaId: string, info: MediaInfo): HTMLElement {
+function clearStreamSourcesIn(root: HTMLElement | undefined): void {
+  if (!root) return;
+  for (const node of root.querySelectorAll<HTMLImageElement | HTMLMediaElement>("[data-sw-media]")) {
+    node.removeAttribute("src");
+    if (node instanceof HTMLMediaElement) { node.pause(); node.load(); }
+  }
+}
+
+function clearStreamSources(): void {
+  clearStreamSourcesIn(elements.editorHost);
+  clearStreamSourcesIn(elements.archivesBody);
+}
+
+function refreshStreamSources(): void {
+  for (const root of [elements.editorHost, elements.archivesBody]) {
+    if (!root) continue;
+    for (const node of root.querySelectorAll<HTMLImageElement | HTMLMediaElement>("[data-sw-media]")) {
+      // An image still waiting to scroll into view keeps waiting.
+      if (node.dataset.deferred) continue;
+      const mediaId = node.dataset.swMedia!;
+      const info = mediaInfo(mediaId);
+      if (info) void materializeStream(node, mediaId, info);
+    }
+  }
+}
+
+function renderMedia(
+  mediaId: string,
+  info: MediaInfo,
+  urlPool: Map<string, string> = state.objectUrls,
+): HTMLElement {
   const container = document.createElement("div");
   container.className = "txt-media";
   container.setAttribute("data-media-id", mediaId);
@@ -543,7 +655,7 @@ function renderMedia(mediaId: string, info: MediaInfo): HTMLElement {
     img.alt = info.name;
     img.decoding = "async";
     container.append(img);
-    materializeWhenVisible(container, () => void materializeImage(img, mediaId, info));
+    materializeWhenVisible(container, () => void materializeImage(img, mediaId, info, urlPool));
     return container;
   }
   if (info.kind === "image") {
@@ -618,23 +730,6 @@ function sameMedia(a: MediaInfo | undefined, b: MediaInfo): boolean {
     && a.plainBytes === b.plainBytes && a.mime === b.mime;
 }
 
-function clearStreamSources(): void {
-  for (const node of elements.editorHost.querySelectorAll<HTMLImageElement | HTMLMediaElement>("[data-sw-media]")) {
-    node.removeAttribute("src");
-    if (node instanceof HTMLMediaElement) { node.pause(); node.load(); }
-  }
-}
-
-function refreshStreamSources(): void {
-  for (const node of elements.editorHost.querySelectorAll<HTMLImageElement | HTMLMediaElement>("[data-sw-media]")) {
-    // An image still waiting to scroll into view keeps waiting.
-    if (node.dataset.deferred) continue;
-    const mediaId = node.dataset.swMedia!;
-    const info = mediaInfo(mediaId);
-    if (info) void materializeStream(node, mediaId, info);
-  }
-}
-
 async function materializeStream(node: HTMLImageElement | HTMLMediaElement, mediaId: string, info: MediaInfo): Promise<void> {
   node.dataset.swMedia = mediaId;
   const generation = state.sessionGeneration;
@@ -655,10 +750,11 @@ async function materializeImage(
   img: HTMLImageElement,
   mediaId: string,
   info: MediaInfo,
+  urlPool: Map<string, string> = state.objectUrls,
 ): Promise<void> {
   if (!state.bridge || !state.unlocked) return;
   const generation = state.sessionGeneration;
-  const cached = state.objectUrls.get(mediaId);
+  const cached = urlPool.get(mediaId);
   if (cached) {
     img.src = cached;
     return;
@@ -678,7 +774,7 @@ async function materializeImage(
       });
       if (generation !== state.sessionGeneration || state.bridge !== bridge || !sameMedia(mediaInfo(mediaId), info)) return;
       const url = URL.createObjectURL(blob);
-      state.objectUrls.set(mediaId, url);
+      urlPool.set(mediaId, url);
       img.src = url;
       return;
     } catch {
@@ -1011,7 +1107,7 @@ async function startSession(vault: UnlockedVault, acceptOlderCopy = false): Prom
         // draft valid (spec §8).
         return pruneUnreferencedMedia(model);
       },
-      applyRemote: (remote) => {
+      applyRemote: (remote, info) => {
         if (generation !== state.sessionGeneration) return;
         // Media that is unchanged keeps its element — and a playing video
         // keeps playing — so streams are only reset when something this page
@@ -1019,10 +1115,10 @@ async function startSession(vault: UnlockedVault, acceptOlderCopy = false): Prom
         const rendered = [...elements.editorHost.querySelectorAll<HTMLElement>("[data-media-id]")]
           .map((node) => node.dataset.mediaId ?? "");
         const replaced = rendered.some((mediaId) => {
-          const info = state.document.media[mediaId];
-          return info !== undefined && !sameMedia(remote.media[mediaId], info);
+          const current = state.document.media[mediaId];
+          return current !== undefined && !sameMedia(remote.media[mediaId], current);
         });
-        if (replaced) clearStreamSources();
+        if (replaced) clearStreamSourcesIn(elements.editorHost);
         state.document = remote;
         void syncServiceWorkerMedia();
         // The editor drops its undo history with every applied remote copy:
@@ -1031,6 +1127,9 @@ async function startSession(vault: UnlockedVault, acceptOlderCopy = false): Prom
         // (spec §9.7).
         state.editor?.applyRemoteDocument(remote);
         updateEmptyHint();
+        if (info?.archivedReset) {
+          toast(t("別端末で保管して白紙に戻されました。"));
+        }
         // A remote copy that carried unreferenced media entries was opened with
         // them dropped; persist the repaired model so the stored document stops
         // being broken for every other client (spec §8).
@@ -1063,6 +1162,7 @@ async function startSession(vault: UnlockedVault, acceptOlderCopy = false): Prom
     // The engine must start from the loaded revision; otherwise the first save
     // races against an unknown base and 412s (spec §10.2).
     baseEtag: first.etag ?? null,
+    baseSyncEpoch: first.data.syncEpoch,
     baseRevision: first.data.encryptedRevision,
     revisions: sessionRevisions,
   });
@@ -1203,6 +1303,10 @@ async function startSession(vault: UnlockedVault, acceptOlderCopy = false): Prom
 /* Service Worker handshake (spec §11.6)                               */
 /* ------------------------------------------------------------------ */
 
+function combinedServiceWorkerMedia(): Record<string, MediaInfo> {
+  return { ...state.document.media, ...state.viewingArchiveMedia };
+}
+
 async function setupServiceWorker(vault: UnlockedVault): Promise<void> {
   if (!serviceWorkerBridge) return;
   const generation = state.sessionGeneration;
@@ -1221,7 +1325,7 @@ async function setupServiceWorker(vault: UnlockedVault): Promise<void> {
       sessionGeneration: swGeneration,
       accountId: vault.accountId,
       documentId: state.documentId,
-      media: state.document.media,
+      media: combinedServiceWorkerMedia(),
     });
     await mediaReady;
     if (generation !== state.sessionGeneration || swGeneration !== state.swGeneration) return;
@@ -1237,7 +1341,10 @@ async function setupServiceWorker(vault: UnlockedVault): Promise<void> {
 
 function syncServiceWorkerMedia(): Promise<boolean> {
   const generation = state.sessionGeneration;
-  const pending = serviceWorkerBridge?.updateMedia(state.document.media) ?? Promise.resolve(false);
+  const media = state.viewingArchiveMedia
+    ? { ...state.document.media, ...state.viewingArchiveMedia }
+    : state.document.media;
+  const pending = serviceWorkerBridge?.updateMedia(media) ?? Promise.resolve(false);
   mediaReady = pending;
   state.serviceWorkerReady = false;
   void pending.then((acknowledged) => {
@@ -1276,6 +1383,7 @@ if (serviceWorkerBridge) navigator.serviceWorker.addEventListener("controllercha
  * was decrypted from memory and from the DOM. Does not change what is stored.
  */
 function releaseSession(): void {
+  closeArchivesOverlay({ restoreFocus: false });
   serviceWorkerBridge?.reset();
   mediaReady = Promise.resolve(false);
   for (const entry of state.attaching.values()) entry.controller.abort();
@@ -1645,6 +1753,432 @@ async function manageSecurity(): Promise<void> {
 }
 
 /* ------------------------------------------------------------------ */
+/* Read-only past backups & blank reset (spec §4.6, §6.3, §12.2)       */
+/* ------------------------------------------------------------------ */
+
+let archiveReadOnlyView: { destroy(): void } | null = null;
+let archiveViewMode: "closed" | "list" | "detail" = "closed";
+let archiveViewToken = 0;
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let value = bytes / 1024;
+  let idx = 0;
+  while (value >= 1024 && idx < units.length - 1) {
+    value /= 1024;
+    idx += 1;
+  }
+  const rounded = value >= 100 ? Math.round(value).toString() : value.toFixed(1).replace(/\.0$/, "");
+  return `${rounded} ${units[idx]}`;
+}
+
+function formatArchiveDate(timestamp: number): string {
+  return new Date(timestamp).toLocaleString(localeTag(), {
+    dateStyle: "medium",
+    timeStyle: "short",
+  });
+}
+
+function disposeArchiveDetail(): void {
+  clearStreamSourcesIn(elements.archivesBody);
+  archiveReadOnlyView?.destroy();
+  archiveReadOnlyView = null;
+  for (const url of state.archiveObjectUrls.values()) URL.revokeObjectURL(url);
+  state.archiveObjectUrls.clear();
+  if (Object.keys(state.viewingArchiveMedia).length > 0) {
+    state.viewingArchiveMedia = {};
+    if (state.unlocked) void syncServiceWorkerMedia();
+  }
+}
+
+function closeArchivesOverlay(options: { restoreFocus?: boolean } = {}): void {
+  archiveViewToken += 1;
+  archiveViewMode = "closed";
+  disposeArchiveDetail();
+  elements.archives.hidden = true;
+  elements.archivesBack.hidden = true;
+  elements.archivesClose.hidden = false;
+  elements.archivesTitle.textContent = "";
+  elements.archivesSubtitle.textContent = "";
+  elements.archivesSubtitle.hidden = true;
+  elements.archivesActions.replaceChildren();
+  elements.archivesBody.replaceChildren();
+  elements.archivesFooter.replaceChildren();
+  elements.archivesFooter.hidden = true;
+  elements.app.inert = false;
+  if (options.restoreFocus !== false && state.unlocked) {
+    state.editor?.focus();
+  }
+}
+
+async function archiveAndResetFlow(): Promise<void> {
+  if (!state.unlocked || !state.bridge || !state.editor || !state.sync) return;
+  if (state.attaching.size > 0) {
+    toast(t("添付のアップロード中は実行できません"));
+    return;
+  }
+  if (!state.editor.isSafePoint()) {
+    toast(t("文字入力を確定してからやり直してください。"));
+    return;
+  }
+  const previewDoc = pruneUnreferencedMedia(state.editor.toDocumentModel(state.document.media));
+  if (isEmptyDocumentModel(previewDoc)) {
+    toast(t("空のシートは保管できません"));
+    return;
+  }
+
+  const confirmed = await showDialog({
+    title: t("いまの1枚を保管して白紙にしますか"),
+    body: t("いまの1枚を読み取り専用のバックアップとして保管し、新しい白紙にします。"),
+    actions: [
+      { label: t("保管して白紙にする"), value: "confirm", primary: true },
+      { label: t("やめる"), value: "cancel", primary: false },
+    ],
+  });
+  if (confirmed !== "confirm") return;
+
+  const generation = state.sessionGeneration;
+  if (!state.unlocked || !state.bridge || !state.editor || !state.sync) return;
+  if (state.attaching.size > 0) {
+    toast(t("添付のアップロード中は実行できません"));
+    return;
+  }
+  if (!state.editor.isSafePoint()) {
+    toast(t("文字入力を確定してからやり直してください。"));
+    return;
+  }
+
+  const bridge = state.bridge;
+  const sync = state.sync;
+  const keyVersion = state.unlocked.keyVersion;
+  let resetEmptyDoc: DocumentModel | null = null;
+
+  try {
+    setSyncState("saving");
+    const outcome = await sync.archiveAndReset(async ({ etag, revision, document: snapshot }) => {
+      const cleanDoc = pruneUnreferencedMedia(snapshot);
+      if (isEmptyDocumentModel(cleanDoc)) {
+        throw new Error(t("空のシートは保管できません"));
+      }
+      const issues = validateDocument(cleanDoc);
+      if (issues.length > 0) {
+        throw new Error(t("本文の整合性が取れないため保存できません。"));
+      }
+      if (documentJsonBytes(cleanDoc) > MAX_DOCUMENT_JSON_BYTES) {
+        throw new Error(t("本文が上限（1MiB）を超えているため保存できません。内容は端末に保持しています。"));
+      }
+
+      const archiveId = crypto.randomUUID();
+      const nextMutationId = crypto.randomUUID();
+      const emptyDoc = createEmptyDocument();
+      const meta = buildArchiveMeta(cleanDoc, Date.now());
+      const metaJson = serializeArchiveMeta(meta);
+      const bodyJson = serializeDocument(cleanDoc);
+      const emptyJson = serializeDocument(emptyDoc);
+
+      const [archived, nextEncrypted] = await Promise.all([
+        bridge.encryptArchive({
+          archiveId,
+          sourceRevision: revision,
+          formatVersion: 1,
+          keyVersion,
+          metaJson,
+          bodyJson,
+        }),
+        bridge.encryptDocument({
+          mutationId: nextMutationId,
+          encryptedRevision: revision + 1,
+          formatVersion: 1,
+          keyVersion,
+          document: emptyDoc,
+          documentJson: emptyJson,
+        }),
+      ]);
+
+      const payload = {
+        archiveId,
+        formatVersion: 1,
+        keyVersion,
+        sourceRevision: revision,
+        metaNonce: archived.metaNonce,
+        metaCiphertext: archived.metaCiphertext,
+        bodyNonce: archived.bodyNonce,
+        bodyCiphertext: archived.bodyCiphertext,
+        referencedMediaIds: referencedMediaIds(cleanDoc),
+        nextDocument: {
+          mutationId: nextMutationId,
+          encryptedRevision: revision + 1,
+          nonce: nextEncrypted.nonce,
+          ciphertext: nextEncrypted.ciphertext,
+        },
+      };
+
+      // Idempotent single retry on transient network error using the exact same archiveId.
+      let response;
+      try {
+        response = await api.createArchive(payload, etag);
+      } catch (err) {
+        if (err instanceof TypeError) {
+          response = await api.createArchive(payload, etag);
+        } else {
+          throw err;
+        }
+      }
+      resetEmptyDoc = emptyDoc;
+      return {
+        etag: response.document.etag,
+        syncEpoch: response.document.syncEpoch,
+        revision: response.document.revision,
+        emptyDocument: emptyDoc,
+      };
+    });
+
+    if (generation !== state.sessionGeneration || !state.unlocked || !state.editor) return;
+    if (outcome === "ok" && resetEmptyDoc) {
+      clearStreamSourcesIn(elements.editorHost);
+      for (const url of state.objectUrls.values()) URL.revokeObjectURL(url);
+      state.objectUrls.clear();
+      state.document = resetEmptyDoc;
+      void syncServiceWorkerMedia();
+      state.editor.replaceDocument(resetEmptyDoc);
+      updateEmptyHint();
+      setSyncState("saved");
+      toast(t("保管して新しい白紙にしました。"));
+      state.editor.focus();
+    } else if (outcome === "conflict") {
+      // resolvePrecondition already opened the conflict dialog.
+      return;
+    }
+  } catch (error) {
+    if (generation !== state.sessionGeneration) return;
+    setSyncState("idle");
+    toast(t("保管できませんでした: {message}", { message: (error as Error).message }));
+  }
+}
+
+async function openArchivesOverlay(prefetched?: ArchiveListResponse | null): Promise<void> {
+  if (!state.unlocked || !state.bridge) return;
+  const generation = state.sessionGeneration;
+  const token = ++archiveViewToken;
+  disposeArchiveDetail();
+  archiveViewMode = "list";
+  elements.app.inert = true;
+  elements.archives.hidden = false;
+  elements.archivesBack.hidden = true;
+  elements.archivesClose.hidden = false;
+  elements.archivesTitle.textContent = t("過去のバックアップ");
+  elements.archivesSubtitle.hidden = true;
+  elements.archivesActions.replaceChildren();
+  elements.archivesBody.replaceChildren(textParagraph(t("読み込み中"), "archives-empty"));
+  elements.archivesFooter.hidden = true;
+  elements.archivesTitle.focus();
+
+  let list: ArchiveListResponse;
+  try {
+    list = prefetched ?? (await api.archives());
+  } catch (error) {
+    if (generation !== state.sessionGeneration || token !== archiveViewToken) return;
+    elements.archivesBody.replaceChildren(textParagraph((error as Error).message, "archives-empty"));
+    return;
+  }
+  if (generation !== state.sessionGeneration || token !== archiveViewToken || !state.bridge) return;
+
+  const bridge = state.bridge;
+  const decoded = await Promise.all(
+    list.archives.map(async (item): Promise<{ summary: ArchiveSummary; meta: ArchiveMeta | null }> => {
+      try {
+        const meta = await bridge.decryptArchiveMeta({
+          archiveId: item.archiveId,
+          sourceRevision: item.sourceRevision,
+          formatVersion: item.formatVersion,
+          keyVersion: item.keyVersion,
+          metaNonce: item.metaNonce,
+          metaCiphertext: item.metaCiphertext,
+        });
+        return { summary: item, meta };
+      } catch {
+        return { summary: item, meta: null };
+      }
+    }),
+  );
+  if (generation !== state.sessionGeneration || token !== archiveViewToken) return;
+
+  if (decoded.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "archives-empty";
+    empty.append(
+      textParagraph(t("過去のバックアップはまだありません。")),
+      textParagraph(t("「いまの1枚を保管して白紙にする」で、現在の内容を読み取り専用として保管できます。")),
+    );
+    elements.archivesBody.replaceChildren(empty);
+  } else {
+    const container = document.createElement("div");
+    container.className = "archives-list";
+    for (const entry of decoded) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "archive-item";
+      button.dataset.archiveId = entry.summary.archiveId;
+
+      const top = document.createElement("div");
+      top.className = "archive-item-top";
+      const date = document.createElement("span");
+      date.textContent = formatArchiveDate(entry.meta?.archivedAt ?? entry.summary.createdAt);
+      const counts = document.createElement("span");
+      if (entry.meta) {
+        const parts = [t("{count}文字", { count: String(entry.meta.charCount) })];
+        if (entry.meta.mediaCount > 0) {
+          parts.push(t("添付 {count}件", { count: String(entry.meta.mediaCount) }));
+        }
+        counts.textContent = parts.join(" · ");
+      }
+      top.append(date, counts);
+
+      const preview = document.createElement("div");
+      preview.className = "archive-item-preview";
+      if (!entry.meta) {
+        preview.classList.add("is-muted");
+        preview.textContent = t("（読み込めません）");
+      } else if (entry.meta.preview.length > 0) {
+        preview.textContent = entry.meta.preview;
+      } else if (entry.meta.mediaCount > 0) {
+        preview.classList.add("is-muted");
+        preview.textContent = t("（添付のみ）");
+      } else {
+        preview.classList.add("is-muted");
+        preview.textContent = t("（本文なし）");
+      }
+
+      button.append(top, preview);
+      button.addEventListener("click", () => {
+        void openArchiveDetail(entry.summary, entry.meta);
+      });
+      container.append(button);
+    }
+    elements.archivesBody.replaceChildren(container);
+  }
+
+  const storageUsed = document.createElement("span");
+  storageUsed.textContent = t("使用容量: {used} / {limit}", {
+    used: formatBytes(list.storage.usedBytes),
+    limit: formatBytes(list.storage.limitBytes),
+  });
+  const archiveCount = document.createElement("span");
+  archiveCount.textContent = t("{count} / {max} 件", {
+    count: String(list.archives.length),
+    max: String(list.limits.maxArchives),
+  });
+  elements.archivesFooter.replaceChildren(storageUsed, archiveCount);
+  elements.archivesFooter.hidden = false;
+}
+
+async function openArchiveDetail(summary: ArchiveSummary, meta: ArchiveMeta | null): Promise<void> {
+  if (!state.unlocked || !state.bridge) return;
+  const generation = state.sessionGeneration;
+  const token = ++archiveViewToken;
+  disposeArchiveDetail();
+  archiveViewMode = "detail";
+
+  elements.archivesBack.hidden = false;
+  elements.archivesClose.hidden = true;
+  elements.archivesTitle.textContent = t("過去のバックアップ（読み取り専用）");
+  elements.archivesSubtitle.textContent = formatArchiveDate(meta?.archivedAt ?? summary.createdAt);
+  elements.archivesSubtitle.hidden = false;
+  elements.archivesActions.replaceChildren();
+  elements.archivesFooter.hidden = true;
+  elements.archivesBody.replaceChildren(textParagraph(t("読み込み中"), "archives-empty"));
+  elements.archivesTitle.focus();
+
+  let archiveDoc: DocumentModel;
+  try {
+    const [detail, editorMod] = await Promise.all([
+      api.archive(summary.archiveId),
+      loadEditorModule(),
+    ]);
+    if (generation !== state.sessionGeneration || token !== archiveViewToken || !state.bridge) return;
+    archiveDoc = await state.bridge.decryptArchiveBody({
+      archiveId: detail.archiveId,
+      sourceRevision: detail.sourceRevision,
+      formatVersion: detail.formatVersion,
+      keyVersion: detail.keyVersion,
+      bodyNonce: detail.bodyNonce,
+      bodyCiphertext: detail.bodyCiphertext,
+    });
+    if (generation !== state.sessionGeneration || token !== archiveViewToken) return;
+
+    // Register archive media keys in the Service Worker so video/audio/large images play via Range.
+    state.viewingArchiveMedia = archiveDoc.media;
+    await syncServiceWorkerMedia();
+    if (generation !== state.sessionGeneration || token !== archiveViewToken) return;
+
+    const copyButton = document.createElement("button");
+    copyButton.type = "button";
+    copyButton.className = "button secondary compact";
+    setToolButton(copyButton, t("全文コピー"), "copy");
+    copyButton.addEventListener("click", () => {
+      const text = extractPlainText(archiveDoc);
+      if (text.length === 0) {
+        toast(t("コピーする本文がありません。"));
+        return;
+      }
+      void navigator.clipboard
+        .writeText(text)
+        .then(() => {
+          setToolButton(copyButton, t("コピーしました"), "check");
+          window.setTimeout(() => setToolButton(copyButton, t("全文コピー"), "copy"), 2400);
+        })
+        .catch(() => {
+          toast(t("コピーできませんでした。"));
+        });
+    });
+
+    const deleteButton = document.createElement("button");
+    deleteButton.type = "button";
+    deleteButton.className = "button danger compact";
+    setToolButton(deleteButton, t("削除"), "trash");
+    deleteButton.addEventListener("click", () => {
+      void deleteArchiveFromDetail(summary.archiveId);
+    });
+
+    elements.archivesActions.replaceChildren(copyButton, deleteButton);
+
+    const surface = document.createElement("div");
+    surface.className = "archives-detail-surface";
+    elements.archivesBody.replaceChildren(surface);
+
+    archiveReadOnlyView = editorMod.createReadOnlyView(surface, archiveDoc, {
+      getMediaInfo: (mediaId) => archiveDoc.media[mediaId],
+      renderMedia: (mediaId, info) => renderMedia(mediaId, info, state.archiveObjectUrls),
+    });
+  } catch {
+    if (generation !== state.sessionGeneration || token !== archiveViewToken) return;
+    elements.archivesBody.replaceChildren(
+      textParagraph(t("バックアップを読み込めませんでした。"), "archives-empty"),
+    );
+  }
+}
+
+async function deleteArchiveFromDetail(archiveId: string): Promise<void> {
+  const confirmed = await showDialog({
+    title: t("このバックアップを削除しますか"),
+    body: t("削除すると元に戻せません。このバックアップだけで使われている添付も削除対象になります。"),
+    actions: [
+      { label: t("削除する"), value: "confirm", tone: "danger" },
+      { label: t("やめる"), value: "cancel", primary: false },
+    ],
+  });
+  if (confirmed !== "confirm" || !state.unlocked) return;
+  try {
+    await api.deleteArchive(archiveId);
+    toast(t("バックアップを削除しました。"));
+    await openArchivesOverlay();
+  } catch (error) {
+    toast((error as Error).message);
+  }
+}
+
+/* ------------------------------------------------------------------ */
 /* "その他" menu (spec §4.6)                                           */
 /* ------------------------------------------------------------------ */
 
@@ -1683,11 +2217,30 @@ async function showMoreMenu(): Promise<void> {
   const generation = state.sessionGeneration;
   const accountId = state.unlocked?.accountId;
   const prepared = await prepareOnce("menu", async () =>
-    (accountId ? loadKeptVaultKey(accountId).catch(() => null) : null));
+    Promise.all([
+      accountId ? loadKeptVaultKey(accountId).catch(() => null) : null,
+      api.archives().catch(() => null),
+    ]),
+  );
   if (!prepared) return;
   // Locked in the meantime: the menu belonged to that session.
   if (generation !== state.sessionGeneration) return;
-  const kept = prepared.value;
+  const [kept, archiveList] = prepared.value;
+  const currentDoc = pruneUnreferencedMedia(
+    state.editor?.toDocumentModel(state.document.media) ?? state.document,
+  );
+  const archiveDisabledReason =
+    state.attaching.size > 0
+      ? t("添付のアップロード中は実行できません")
+      : isEmptyDocumentModel(currentDoc)
+        ? t("空のシートは保管できません")
+        : undefined;
+  const archiveCount = archiveList?.archives.length ?? 0;
+  const pastBackupsLabel =
+    archiveCount > 0
+      ? t("過去のバックアップ（{count}件）", { count: String(archiveCount) })
+      : t("過去のバックアップ");
+
   const keepLabel = kept ? t("この端末の保持を解除") : t("この端末に保持（30日）");
   const decision = await showDialog({
     title: t("その他"),
@@ -1696,6 +2249,14 @@ async function showMoreMenu(): Promise<void> {
       : t("この1枚に関する操作です。"),
     variant: "menu",
     actions: [
+      {
+        label: t("いまの1枚を保管して白紙にする"),
+        value: "archive-reset",
+        icon: "archive",
+        disabled: archiveDisabledReason !== undefined,
+        hint: archiveDisabledReason,
+      },
+      { label: pastBackupsLabel, value: "past-backups", icon: "history" },
       { label: keepLabel, value: kept ? "forget-device" : "keep-device", icon: "device" },
       { label: t("今すぐロック"), value: "lock-now", icon: "lock" },
       { label: t("パスキーを追加"), value: "add-passkey", icon: "key" },
@@ -1713,6 +2274,12 @@ async function showMoreMenu(): Promise<void> {
   });
   if (!state.unlocked) return;
   switch (decision) {
+    case "archive-reset":
+      await archiveAndResetFlow();
+      break;
+    case "past-backups":
+      await openArchivesOverlay(archiveList);
+      break;
     case "help":
       await runIntro("replay", { behind: [elements.app] });
       state.editor?.focus();
@@ -1901,6 +2468,28 @@ elements.fileInput.addEventListener("change", () => {
 
 elements.moreButton.addEventListener("click", () => {
   void showMoreMenu();
+});
+
+elements.archivesClose.addEventListener("click", () => {
+  closeArchivesOverlay();
+});
+
+elements.archivesBack.addEventListener("click", () => {
+  if (archiveViewMode === "detail") {
+    void openArchivesOverlay();
+  } else {
+    closeArchivesOverlay();
+  }
+});
+
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || archiveViewMode === "closed" || elements.dialog.open) return;
+  event.preventDefault();
+  if (archiveViewMode === "detail") {
+    void openArchivesOverlay();
+  } else {
+    closeArchivesOverlay();
+  }
 });
 
 elements.gateDetails.addEventListener("toggle", () => {

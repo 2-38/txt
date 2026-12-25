@@ -116,7 +116,7 @@ VoiceOver等のスクリーンリーダー、キーボード、文字拡大、�
 | 再生不可 | 理由、対応環境の案内、可能な場合の復号後ダウンロード |
 | 容量超過 | 超過を説明し、現在の入力を保持。自動切り詰めしない |
 
-「1Passwordでログイン」「Appleでログイン」を別々に並べない。「その他」にはセキュリティ設定、ロック、ログアウト、使い方、txtを紹介、プライバシー、サポートを置く。「txtを紹介」はOSの共有シート（非対応環境ではリンクのコピー）で固定の紹介文とアプリのURLだけを渡し、本文・ファイル名・復号した内容を含めない。取り消せない操作（アカウント削除）は色だけでなくアイコンと位置でも他の操作と区別し、閉じる操作を常に用意する。セキュリティ設定で追加パスキー、失効、復旧キー更新、セッション終了、アカウント削除を扱う。「その他」には言語切替（§4.7）も置く。
+「1Passwordでログイン」「Appleでログイン」を別々に並べない。「その他」には保管して白紙化（「いまの1枚を保管して白紙にする」）、過去のバックアップ閲覧（「過去のバックアップ」）、セキュリティ設定、ロック、ログアウト、使い方、txtを紹介、プライバシー、サポートを置く。普段の編集面にはサイドバー・タブ・一覧バーを増やさず、バックアップの一覧と読み取り専用閲覧は必要時だけ全画面オーバーレイで開く。閲覧画面は編集不可とし、テキスト選択・コピー・添付の復号再生・削除のみを提供する。「txtを紹介」はOSの共有シート（非対応環境ではリンクのコピー）で固定の紹介文とアプリのURLだけを渡し、本文・ファイル名・復号した内容を含めない。取り消せない操作（アカウント削除）は色だけでなくアイコンと位置でも他の操作と区別し、閉じる操作を常に用意する。セキュリティ設定で追加パスキー、失効、復旧キー更新、セッション終了、アカウント削除を扱う。「その他」には言語切替（§4.7）も置く。
 
 ### 4.7 多言語対応
 
@@ -218,6 +218,20 @@ documentAAD = Encode("txt/v1/document", formatVersion, keyVersion,
 syncEpochはサーバー復旧時に変更可能な同期識別子で、既存暗号文のAADを後から書き換える用途には使わない。復元後も暗号化時のencryptedRevisionを保存し、初回取得で再照合する。
 
 端末内ドラフトは保存ごとの新しいdraftIdとnonce、`txt/v1/draft-key`/`txt/v1/draft`の別用途名で鍵導出・AADを分離する。AADにはaccountId、documentId、tabIdを含める。
+
+読み取り専用の過去バックアップ（アーカイブ）は、現行シートの暗号文をサーバーで横流しせず、クライアント生成の`archiveId`（UUIDv4、冪等キー兼用）ごとに独立鍵を導出し、一覧表示用の軽量メタデータと本文スナップショットを別用途AADで2層暗号化する。
+
+```text
+archiveKey = HKDF-SHA256(VaultKey, archiveIdの16バイト,
+                         Encode("txt/v1/archive-key", accountId,
+                                documentId, keyVersion), 32)
+archiveMetaAAD = Encode("txt/v1/archive-meta", formatVersion, keyVersion,
+                        accountId, documentId, archiveId, sourceRevision)
+archiveBodyAAD = Encode("txt/v1/archive-body", formatVersion, keyVersion,
+                        accountId, documentId, archiveId, sourceRevision)
+```
+
+メタデータ平文JSONは`schemaVersion`（1）、`archivedAt`（UTC Unixミリ秒）、`preview`（先頭1行の自動抜粋・最大80文字）、`charCount`、`mediaCount`、`label`（将来予約の`null`）とする。本文平文JSONは現行`DocumentModel`と完全同一形式とする。平文の抜粋・文字数・添付数・ラベル・ファイル名・MIMEをサーバーへ送らない。
 
 このコンテナーはアプリ固有の設計で、監査済み標準形式ではない。実装で各バイトを固定し、固定した暗号テストベクトル、改変試験、独立したセキュリティレビューを公開条件とする。復号・未知形式・AAD不一致の失敗で空文書へ置き換えない。
 
@@ -436,7 +450,7 @@ ETagは`"d-<documentId>-e-<syncEpoch>-r<revision>"`。認証済み所有者か�
 
 BroadcastChannelはdocumentId・syncEpoch・revisionの変更通知だけに使う。鍵・本文は流さず、APIから再取得する。通知欠落でもポーリングで収束する。同一ブラウザー内通知であり端末間通信ではない。[S33]
 
-再認証後は条件なし取得で所有者と文書を再確認する。変更時はキュー、鍵、ETag、選択、Object URL、プレイヤーを切り離す。旧sessionGenerationの応答を新画面へ適用しない。文書IDが同じでもsyncEpochが変わったら復旧後の再照合に入り、自動送信を止める。
+再認証後は条件なし取得で所有者と文書を再確認する。変更時はキュー、鍵、ETag、選択、Object URL、プレイヤーを切り離す。旧sessionGenerationの応答を新画面へ適用しない。白紙リセット（`POST /api/v1/archives`）は`documentId`を変えずに`sync_epoch`を+1、`revision`を+1して空文書へ切り替える。未編集の他タブ・他端末は新ETagと`sync_epoch`増加を検知して自動で白紙へ追従し取り消し履歴を消去する。未保存編集があるタブ・端末は412で保護し、別端末で保管・白紙化された旨を示して「今の未保存内容を新しい白紙に書く」か「破棄して白紙に合わせる」かを選ばせる。
 
 ### 10.6 オフライン・端末退避
 
@@ -461,7 +475,8 @@ Webは開いているページのオフライン編集を対象にし、通信�
 | 暗号化チャンク | 平文1MiB + GCMタグ16バイト |
 | 通常multipartパート | 8チャンク = 8,388,736バイト |
 | 同時転送 | 2ファイル、ファイル内は原則逐次 |
-| アカウント容量 | 暗号文実容量10GiB、転送予約・削除待ちを含む |
+| アカウント容量 | 暗号文実容量10GiB、転送予約・削除待ち・アーカイブ参照中を含む |
+| 過去バックアップ上限 | 1アカウント最大100件、総本文暗号文50MiB、個別メタデータ暗号文4KiB |
 | Webの全体Blob復号フォールバック | 原則20MiB以下、メモリーを測定してさらに制限可能 |
 
 MB/GBは10進（100MB = 100,000,000バイト、10GB = 10,000,000,000バイト）とし、音声・アカウント容量・小容量Blob復号の上限は従来どおりとする。添付上限はWeb/APIで一致させる。
@@ -510,7 +525,7 @@ D1とR2の分散トランザクションを仮定しない。R2完了後のD1失
 
 ### 11.5 配信とRange
 
-`GET/HEAD /api/v1/media/:id/cipher`は、認証済み所有者の現在の文書に参照されているready実体だけを暗号文で返す。Content-Typeは`application/octet-stream`。元ファイル名をR2キーやHTTPメタデータへ置かない。
+`GET/HEAD /api/v1/media/:id/cipher`は、認証済み所有者の現在の文書（`document_media`）または過去バックアップ（`archive_media`）のいずれかに参照されているready実体だけを暗号文で返す。Content-Typeは`application/octet-stream`。元ファイル名をR2キーやHTTPメタデータへ置かない。
 
 単一bytes Range、suffix Range、HEAD、206、Content-Range、Content-Length、Accept-Ranges、416と全サイズを正しく扱う。複数Rangeは初版では無視して200、If-Range不一致も200とする。クライアントは想定と異なる全体応答を巨大バッファーへ無条件に読み込まない。mediaIdは不変、ETagは不透明な強い識別子とする。
 
@@ -532,7 +547,7 @@ PWA、通知、バックグラウンド同期は追加しない。不対応環�
 
 ### 11.8 参照解除・清掃
 
-本文CAS成功時に参照集合とunreferenced_atを更新する。未参照でreadyになったファイルは完了時刻を起点とする。参照解除後は新規配信を拒否し、未参照が24時間続いたら削除する。この猶予は清掃・競合・現在セッションのUndoのためで、ごみ箱ではない。
+本文CAS成功時およびアーカイブの作成・削除時に参照集合とunreferenced_atを更新する。`document_media`と`archive_media`のどちらにも参照されていないready実体だけを未参照とし、未参照でreadyになったファイルは完了時刻を起点とする。参照解除後は新規配信を拒否し、未参照が24時間続いたら削除する。この猶予は清掃・競合・現在セッションのUndoのためで、ごみ箱ではない。
 
 清掃はD1トランザクションで再確認してdeletingへ確定し、以後の再参照を拒否する。先に再参照が成功した実体は消さない。R2削除失敗は再試行し、成功後にメタデータと容量予約を除く。
 
@@ -553,6 +568,8 @@ PWA、通知、バックグラウンド同期は追加しない。不対応環�
 | documents | UUID PK、unique account_id、sync_epoch、revision、encrypted_revision、format/key_version、mutation_id、nonce12、ciphertext BLOB、last_payload_hash32、updated_at |
 | media | UUID PK、document_id FK、unique object_key、client_upload_id、cipher_bytes、crypto_format、state、upload_id、処理lease、期限、unreferenced_at |
 | document_media | document_id/media_idの複合PK。同じdocument_idのmediaへの複合FK |
+| document_archives | UUID PK（archiveId）、account_id FK、document_id FK、source_sync_epoch、source_revision、format/key_version、meta_nonce12、meta_ciphertext、body_nonce12、body_ciphertext、body_bytes、payload_hash32、created_at |
+| archive_media | archive_id/media_idの複合PK。archive_idはdocument_archivesへ、document_id/media_idはmediaへの複合FK |
 | upload_parts | media_id/part_numberの複合PK、状態/処理権、固定hash32、容量、ETag |
 | operations | bootstrap/復旧/削除のID、所有者、ペイロードハッシュ、期限、進行状態、結果識別子 |
 
@@ -578,6 +595,9 @@ mediaのdocument_id/client_upload_idをuniqueにする。参照集合の同一�
 | GET /credentials、DELETE /credentials/:id | 自分のパスキー管理（失効はactive+step-up） |
 | POST /recovery/start・/options・/complete、PUT /recovery | 復旧（開始・新パスキー登録のchallenge発行・確定）・復旧キー更新 |
 | GET /document、PUT /document | 暗号文取得・条件付き更新 |
+| POST /archives | 現行シートを過去バックアップとして凍結保存し、現行シートを空文書へ原子的に白紙リセット（`sync_epoch+1`, `revision+1`、冪等再送対応） |
+| GET /archives、GET /archives/:id | 過去バックアップの軽量メタデータ一覧・個別詳細取得（PUT/PATCHなし） |
+| DELETE /archives/:id | 指定アーカイブの完全削除と孤立メディアの未参照化 |
 | POST /media/uploads | 容量予約・multipart開始 |
 | GET /media/uploads/:id | 状態・受理済みパート取得 |
 | PUT /media/uploads/:id/parts/:partNumber | 暗号文パート転送 |

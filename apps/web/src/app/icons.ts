@@ -16,6 +16,9 @@ const PATHS = {
   copy: "M9 9h11v11H9zM5 15H4V4h11v1",
   download: "M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19h14",
   check: "M5 12.5l4.5 4.5L19 7.5",
+  archive: "M4 5h16v4H4zM6 9v10a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V9M10 13h4",
+  history: "M12 7v5l3 2M4 12a8 8 0 1 0 2.3-5.7L4 8.5M4 4v4.5h4.5",
+  back: "M15 6l-6 6 6 6",
 } as const;
 
 export type IconName = keyof typeof PATHS;

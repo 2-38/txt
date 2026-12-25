@@ -121,10 +121,13 @@ function appStubs() {
     unlocked: unlocked as typeof unlocked | null,
     sessionGeneration: 1,
     bridge: null as { lock(): void } | null,
+    attaching: new Map(),
+    document: { schemaVersion: 1, blocks: [{ id: "00000000-0000-4000-8000-000000000001", type: "text", text: "" }], media: {} },
   };
   const api = {
     credentials: async () => { await lists; return { credentials: [{ credentialId: "c1", status: "active", createdAt: 0 }] }; },
     sessions: async () => { await lists; return { sessions: [{ sid: "s1", isCurrent: true, createdAt: 0 }] }; },
+    archives: async () => ({ archives: [], storage: { usedBytes: 0, reservedBytes: 0, limitBytes: 1 }, limits: { maxArchives: 100, maxTotalBodyBytes: 1, totalBodyBytes: 0 } }),
     endSession: async () => { log.push("api.endSession"); },
   };
   return {
@@ -153,6 +156,7 @@ function harness(Queue: typeof SerialQueue = SerialQueue) {
   const fakeDocument = { createElement: () => new FakeElement() };
   const dialogs = new Function(
     "elements", "SerialQueue", "document", "window", "buttonClass", "menuItem", "t", "serializeDocument",
+    "pruneUnreferencedMedia", "isEmptyDocumentModel", "extractPlainText", "archiveAndResetFlow", "openArchivesOverlay",
     "DIALOG_INPUT_GUARD_MS", "performance", "state", "api", "toast", "localeTag", "performStepUp",
     "loadKeptVaultKey", "rotateRecoveryKey", "clearAccountDrafts", "forgetKeptVaultKey", "serviceWorkerBridge",
     "mediaReady", "setToolButton", "downloadText", "RECOVERY_HELP", "navigator", "lockVaultForget",
@@ -165,6 +169,7 @@ function harness(Queue: typeof SerialQueue = SerialQueue) {
       location: { reload: app.reload },
     },
     () => "button", () => new FakeElement(), (text: string) => text, (value: unknown) => JSON.stringify(value),
+    (doc: unknown) => doc, () => true, () => "", async () => undefined, async () => undefined,
     GUARD_MS, performance, app.state, app.api, (message: string) => { app.toasts.push(message); }, () => "ja-JP", async () => undefined,
     app.loadKeptVaultKey, app.rotateRecoveryKey, app.clearAccountDrafts, app.forgetKeptVaultKey, null,
     Promise.resolve(true), () => undefined, () => undefined, "help", {}, () => lock(),

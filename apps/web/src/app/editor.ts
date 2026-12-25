@@ -564,6 +564,44 @@ function buildPlaceholder(mediaId: string): HTMLElement {
   return element;
 }
 
+/**
+ * Creates a strictly read-only ProseMirror view for past backup inspection.
+ * Supports text selection/copy and media playback while refusing all edits.
+ */
+export function createReadOnlyView(
+  host: HTMLElement,
+  document: DocumentModel,
+  options: EditorOptions,
+): EditorView {
+  const doc = buildDocFromDocument(document);
+  const state = EditorState.create({ schema, doc });
+  return new EditorView(host, {
+    state,
+    editable: () => false,
+    attributes: {
+      spellcheck: "false",
+      translate: "no",
+      class: "txt-editor-surface txt-readonly-surface",
+      role: "document",
+      "aria-readonly": "true",
+    },
+    nodeViews: {
+      [MEDIA_NODE]: (node) => {
+        const mediaId = node.attrs.mediaId as string;
+        const blockId = (node.attrs.id as string | undefined) ?? newId();
+        const info = options.getMediaInfo(mediaId);
+        const dom = info ? options.renderMedia(mediaId, info) : buildPlaceholder(mediaId);
+        dom.setAttribute("data-block-id", blockId);
+        return {
+          dom,
+          update: () => false,
+          ignoreMutation: () => true,
+        };
+      },
+    },
+  });
+}
+
 
 // After focus, ProseMirror can mistake an intentional move to the start
 // for a browser reset. Preserve the browser's own Home destination only

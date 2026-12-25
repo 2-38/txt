@@ -86,12 +86,13 @@ async function cleanUnreferencedMedia(env: Env, now: number): Promise<void> {
     .all<{ id: string; object_key: string; account_id: string; cipher_bytes: number }>();
 
   for (const media of rows.results ?? []) {
-    // Re-confirm inside a transaction: a re-reference that succeeded first must
-    // win, and such an object is never deleted.
+    // Re-confirm inside a transaction: a re-reference (live document or
+    // archive) that succeeded first must win, and such an object is never deleted.
     const stillUnreferenced = await env.DB.prepare(
       `SELECT 1 FROM media m
         WHERE m.id = ?1 AND m.state = 'ready' AND m.unreferenced_at IS NOT NULL
-          AND NOT EXISTS (SELECT 1 FROM document_media dm WHERE dm.media_id = m.id)`,
+          AND NOT EXISTS (SELECT 1 FROM document_media dm WHERE dm.media_id = m.id)
+          AND NOT EXISTS (SELECT 1 FROM archive_media am WHERE am.media_id = m.id)`,
     )
       .bind(media.id)
       .first();
@@ -100,7 +101,8 @@ async function cleanUnreferencedMedia(env: Env, now: number): Promise<void> {
     const claimed = await env.DB.prepare(
       `UPDATE media SET state = 'deleting'
         WHERE id = ?1 AND state = 'ready' AND unreferenced_at IS NOT NULL
-          AND NOT EXISTS (SELECT 1 FROM document_media dm WHERE dm.media_id = media.id)`,
+          AND NOT EXISTS (SELECT 1 FROM document_media dm WHERE dm.media_id = media.id)
+          AND NOT EXISTS (SELECT 1 FROM archive_media am WHERE am.media_id = media.id)`,
     )
       .bind(media.id)
       .run();
@@ -114,6 +116,7 @@ async function cleanUnreferencedMedia(env: Env, now: number): Promise<void> {
     }
     await env.DB.batch([
       env.DB.prepare(`DELETE FROM document_media WHERE media_id = ?1`).bind(media.id),
+      env.DB.prepare(`DELETE FROM archive_media WHERE media_id = ?1`).bind(media.id),
       env.DB.prepare(`DELETE FROM media WHERE id = ?1 AND state = 'deleting'`).bind(media.id),
       env.DB.prepare(
         `UPDATE storage_usage SET used_bytes = MAX(used_bytes - ?2, 0) WHERE account_id = ?1`,
@@ -207,6 +210,10 @@ async function purgeAccountMedia(env: Env, accountId: string): Promise<boolean> 
         `DELETE FROM document_media WHERE media_id IN (${marks})
             AND document_id IN (SELECT id FROM documents WHERE account_id = ?1)`,
       ).bind(accountId, ...ids),
+      env.DB.prepare(
+        `DELETE FROM archive_media WHERE media_id IN (${marks})
+            AND document_id IN (SELECT id FROM documents WHERE account_id = ?1)`,
+      ).bind(accountId, ...ids),
       env.DB.prepare(`DELETE FROM media WHERE account_id = ?1 AND id IN (${marks})`).bind(accountId, ...ids),
     ]);
   }
@@ -224,6 +231,10 @@ async function finishAccountDeletions(env: Env, _now: number): Promise<void> {
     // No media row is left, so no ciphertext object is left. The account row
     // goes last, and only if it is still deleting and still has no media.
     await env.DB.batch([
+      env.DB.prepare(`DELETE FROM archive_media WHERE document_id IN (
+          SELECT id FROM documents WHERE account_id = ?1)`).bind(account.id),
+      env.DB.prepare(`DELETE FROM document_archives WHERE account_id = ?1
+          AND NOT EXISTS (SELECT 1 FROM media WHERE account_id = ?1)`).bind(account.id),
       env.DB.prepare(`DELETE FROM document_media WHERE document_id IN (
           SELECT id FROM documents WHERE account_id = ?1)`).bind(account.id),
       env.DB.prepare(`DELETE FROM documents WHERE account_id = ?1

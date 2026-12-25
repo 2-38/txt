@@ -85,6 +85,51 @@ export interface SessionSummary {
   isCurrent: boolean;
 }
 
+export interface ArchiveSummary {
+  archiveId: string;
+  documentId: string;
+  sourceSyncEpoch: number;
+  sourceRevision: number;
+  formatVersion: number;
+  keyVersion: number;
+  metaNonce: string;
+  metaCiphertext: string;
+  bodyBytes: number;
+  createdAt: number;
+}
+
+export interface ArchiveDetail extends ArchiveSummary {
+  accountId: string;
+  bodyNonce: string;
+  bodyCiphertext: string;
+  referencedMediaIds: string[];
+}
+
+export interface ArchiveListResponse {
+  archives: ArchiveSummary[];
+  storage: {
+    usedBytes: number;
+    reservedBytes: number;
+    limitBytes: number;
+  };
+  limits: {
+    maxArchives: number;
+    maxTotalBodyBytes: number;
+    totalBodyBytes: number;
+  };
+}
+
+export interface ArchiveCreateResponse {
+  archive: ArchiveSummary;
+  document: {
+    etag: string;
+    syncEpoch: number;
+    revision: number;
+    mutationId: string;
+    updatedAt: number;
+  };
+}
+
 class ApiClient {
   private async request<T>(
     path: string,
@@ -309,6 +354,36 @@ class ApiClient {
       "/api/v1/document",
       { method: "PUT", json: payload, headers: { "if-match": etag } },
     );
+  }
+
+  /* archives */
+  async createArchive(payload: Record<string, unknown>, etag: string): Promise<ArchiveCreateResponse> {
+    const result = await this.request<ArchiveCreateResponse>("/api/v1/archives", {
+      method: "POST",
+      json: payload,
+      headers: { "if-match": etag },
+    });
+    return {
+      ...result,
+      document: {
+        ...result.document,
+        etag: result.document.etag.replace(/^W\//, ""),
+      },
+    };
+  }
+
+  archives() {
+    return this.request<ArchiveListResponse>("/api/v1/archives");
+  }
+
+  archive(archiveId: string) {
+    return this.request<ArchiveDetail>(`/api/v1/archives/${encodeURIComponent(archiveId)}`);
+  }
+
+  deleteArchive(archiveId: string) {
+    return this.request<{ ok: boolean }>(`/api/v1/archives/${encodeURIComponent(archiveId)}`, {
+      method: "DELETE",
+    });
   }
 
   /* media */

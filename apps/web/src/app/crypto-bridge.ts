@@ -7,6 +7,7 @@
  */
 
 import type { DocumentModel } from "../../../../packages/protocol/src/document.ts";
+import type { ArchiveMeta } from "../../../../packages/protocol/src/archive.ts";
 import { trustedScriptUrl } from "./trusted-types.ts";
 
 interface Pending {
@@ -226,5 +227,65 @@ export class CryptoBridge {
       [buffer],
     );
     return new Uint8Array(response.plaintext);
+  }
+
+  async encryptArchive(options: {
+    archiveId: string;
+    sourceRevision: number;
+    formatVersion: number;
+    keyVersion: number;
+    metaJson: string;
+    bodyJson: string;
+  }): Promise<{
+    metaNonce: string;
+    metaCiphertext: string;
+    bodyNonce: string;
+    bodyCiphertext: string;
+  }> {
+    const response = await this.request<{
+      metaNonce: string;
+      metaCiphertext: string;
+      bodyNonce: string;
+      bodyCiphertext: string;
+    }>({
+      type: "encrypt-archive",
+      ...options,
+    });
+    return {
+      metaNonce: response.metaNonce,
+      metaCiphertext: response.metaCiphertext,
+      bodyNonce: response.bodyNonce,
+      bodyCiphertext: response.bodyCiphertext,
+    };
+  }
+
+  async decryptArchiveMeta(options: {
+    archiveId: string;
+    sourceRevision: number;
+    formatVersion: number;
+    keyVersion: number;
+    metaNonce: string;
+    metaCiphertext: string;
+  }): Promise<ArchiveMeta> {
+    const response = await this.request<{ meta: ArchiveMeta }>({
+      type: "decrypt-archive-meta",
+      ...options,
+    });
+    return response.meta;
+  }
+
+  async decryptArchiveBody(options: {
+    archiveId: string;
+    sourceRevision: number;
+    formatVersion: number;
+    keyVersion: number;
+    bodyNonce: string;
+    bodyCiphertext: string;
+  }): Promise<DocumentModel> {
+    const response = await this.request<{ document: DocumentModel }>({
+      type: "decrypt-archive-body",
+      ...options,
+    });
+    return response.document;
   }
 }
