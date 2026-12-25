@@ -170,6 +170,44 @@ const EN: Record<string, string> = {
     "Recovery was not completed because the new recovery key was not confirmed as saved. Your current recovery key still works.",
 
   // "More" menu
+  いまの1枚を保管して白紙にする: "Archive this sheet and start blank",
+  過去のバックアップ: "Past backups",
+  "過去のバックアップ（{count}件）": "Past backups ({count})",
+  空のシートは保管できません: "Cannot archive an empty sheet",
+  添付のアップロード中は実行できません: "Wait for attachment uploads to finish",
+  "文字入力を確定してからやり直してください。": "Finish text composition and try again.",
+  いまの1枚を保管して白紙にしますか: "Archive this sheet and start blank?",
+  "いまの1枚を読み取り専用のバックアップとして保管し、新しい白紙にします。":
+    "This sheet will be frozen as a read-only backup, and you'll start with a new blank sheet.",
+  保管して白紙にする: "Archive and clear",
+  "保管して新しい白紙にしました。": "Archived and reset to a blank sheet.",
+  "保管できませんでした: {message}": "Couldn't archive: {message}",
+  "過去のバックアップ（読み取り専用）": "Past backup (read-only)",
+  全文コピー: "Copy all",
+  削除: "Delete",
+  "過去のバックアップはまだありません。": "No past backups yet.",
+  "「いまの1枚を保管して白紙にする」で、現在の内容を読み取り専用として保管できます。":
+    "Use \"Archive this sheet and start blank\" to freeze your current sheet as a read-only backup.",
+  "（添付のみ）": "(Attachments only)",
+  "（本文なし）": "(No text)",
+  "（読み込めません）": "(Unable to decrypt)",
+  "{count}文字": "{count} chars",
+  "添付 {count}件": "{count} attachments",
+  "使用容量: {used} / {limit}": "Storage: {used} / {limit}",
+  "{count} / {max} 件": "{count} / {max} backups",
+  このバックアップを削除しますか: "Delete this backup?",
+  "削除すると元に戻せません。このバックアップだけで使われている添付も削除対象になります。":
+    "This cannot be undone. Attachments used only by this backup will also be scheduled for deletion.",
+  "バックアップを削除しました。": "Backup deleted.",
+  "バックアップを読み込めませんでした。": "Couldn't load the backup.",
+  "コピーする本文がありません。": "No text to copy.",
+  "コピーできませんでした。": "Couldn't copy.",
+  別端末で保管して白紙に戻されました: "Archived and reset on another device",
+  "別の端末またはタブで保管して白紙に戻されました。この画面の未保存内容を新しい白紙に書くか、破棄して白紙に合わせるか選んでください。":
+    "This sheet was archived and reset to blank on another device or tab. Choose whether to write your unsaved changes onto the new blank sheet or discard them.",
+  今の未保存内容を新しい白紙に書く: "Write my unsaved changes to the new blank sheet",
+  破棄して白紙に合わせる: "Discard and match the blank sheet",
+  "別端末で保管して白紙に戻されました。": "Archived and reset on another device.",
   この端末の保持を解除: "Stop keeping on this device",
   "この端末に保持（30日）": "Keep on this device (30 days)",
   "この端末ではパスキーなしで開けます（{date} まで）。":
@@ -321,5 +359,9 @@ export function applyStaticLocale(): void {
   if (recoveryLabel) recoveryLabel.textContent = t("復旧キー");
   setText("#recovery-submit", t("復旧キーを使う"));
   setText("#intro-skip", t("スキップ"));
+  setAttr("#archives-back", "title", t("戻る"));
+  setAttr("#archives-back", "aria-label", t("戻る"));
+  setAttr("#archives-close", "title", t("閉じる"));
+  setAttr("#archives-close", "aria-label", t("閉じる"));
   setAttr(".dialog-close", "aria-label", t("閉じる"));
 }

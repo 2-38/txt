@@ -75,6 +75,10 @@ SESSION_STATUS="$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "${BASE}/
 check "session requires auth" "401" "$SESSION_STATUS"
 DOC_STATUS="$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "${BASE}/api/v1/document")"
 check "document requires auth" "401" "$DOC_STATUS"
+ARCHIVES_STATUS="$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "${BASE}/api/v1/archives")"
+check "archives requires auth" "401" "$ARCHIVES_STATUS"
+ARCHIVES_HEADERS="$(curl -sI --max-time 15 "${BASE}/api/v1/archives")"
+check_contains "archives API no-store" "private, no-store" "$ARCHIVES_HEADERS"
 
 echo "- registration ceremony"
 OPTIONS="$(curl -fsS --max-time 15 -X POST "${BASE}/api/v1/auth/register/options" \

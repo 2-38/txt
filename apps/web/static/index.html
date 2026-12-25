@@ -148,6 +148,31 @@
       </footer>
     </section>
 
+    <!-- 過去のバックアップ一覧・読み取り専用閲覧 (§4.6) -->
+    <section id="archives" class="archives" role="dialog" aria-modal="true" aria-labelledby="archives-title" hidden>
+      <header class="archives-header">
+        <div class="archives-header-inner">
+          <button id="archives-back" class="icon-button" type="button" title="戻る" aria-label="戻る" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <path d="M15 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+          <div class="archives-heading">
+            <h2 id="archives-title" class="archives-title" tabindex="-1"></h2>
+            <p id="archives-subtitle" class="archives-subtitle" hidden></p>
+          </div>
+          <div id="archives-actions" class="archives-actions"></div>
+          <button id="archives-close" class="icon-button" type="button" title="閉じる" aria-label="閉じる">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <path d="M6 6l12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+            </svg>
+          </button>
+        </div>
+      </header>
+      <div id="archives-body" class="archives-body"></div>
+      <footer id="archives-footer" class="archives-footer" hidden></footer>
+    </section>
+
     <!-- ダイアログ: 競合解決・セキュリティ設定・確認など (§4.6, §10.4) -->
     <dialog id="dialog" class="dialog">
       <header class="dialog-header">

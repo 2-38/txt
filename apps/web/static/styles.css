@@ -1195,6 +1195,28 @@ body {
   background: var(--hover);
 }
 
+.menu-item:disabled {
+  opacity: 0.48;
+  cursor: default;
+}
+
+.menu-item:disabled:hover {
+  background: transparent;
+}
+
+.menu-item-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.menu-item-hint {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
 .menu-item .icon {
   flex: none;
   width: 20px;
@@ -1267,6 +1289,205 @@ body {
 .toast.is-leaving {
   animation: toast-out 200ms ease-in forwards;
   pointer-events: none;
+}
+
+/* ------------------------------------------------------------------ */
+/* Read-only past backups overlay (§4.6)                               */
+/* ------------------------------------------------------------------ */
+
+.archives {
+  position: fixed;
+  inset: 0;
+  z-index: 25;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--fg);
+  animation: fade-in 200ms var(--ease-out) both;
+}
+
+.archives-header {
+  flex: none;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--bg) 90%, transparent);
+  backdrop-filter: saturate(1.4) blur(14px);
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.archives-header-inner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 52px;
+  padding: 4px var(--column-inline);
+}
+
+.archives-header-inner .icon-button {
+  flex: none;
+}
+
+.archives-heading {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.archives-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.3;
+  outline: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.archives-subtitle {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+}
+
+.archives-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.archives-body {
+  flex: 1 1 0px;
+  overflow-y: auto;
+  padding: 18px var(--column-inline) max(32px, env(safe-area-inset-bottom));
+}
+
+.archives-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.archive-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  width: 100%;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.archive-item:hover {
+  background: var(--hover);
+}
+
+.archive-item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.archive-item-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.archive-item-preview {
+  width: 100%;
+  font-size: 15px;
+  line-height: 1.5;
+  color: var(--fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.archive-item-preview.is-muted {
+  color: var(--muted);
+}
+
+.archives-empty {
+  margin: 48px auto;
+  max-width: 30em;
+  text-align: center;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.8;
+}
+
+.archives-footer {
+  flex: none;
+  border-top: 1px solid var(--line);
+  padding: 10px var(--column-inline) calc(10px + env(safe-area-inset-bottom, 0px));
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.archives-detail-surface {
+  padding: 8px 0 48px;
+}
+
+.archives-detail-surface .ProseMirror {
+  outline: none;
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.8;
+  letter-spacing: 0.02em;
+  line-break: strict;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.archives-detail-surface .ProseMirror p {
+  margin: 0;
+}
+
+.archives-detail-surface .txt-media {
+  margin: 12px 0;
+  max-width: 100%;
+}
+
+.archives-detail-surface .txt-media img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+}
+
+.archives-detail-surface .txt-media video,
+.archives-detail-surface .txt-media audio {
+  display: block;
+  max-width: 100%;
+}
+
+.archives-detail-surface .txt-media-placeholder {
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+  padding: 12px;
+  color: var(--muted);
+  font-size: 14px;
 }
 
 /* ------------------------------------------------------------------ */

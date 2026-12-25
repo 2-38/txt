@@ -305,14 +305,16 @@ export async function applyDocumentUpdate(
     env.DB.prepare(
       `UPDATE media SET unreferenced_at = COALESCE(unreferenced_at, ?4)
         WHERE document_id = ?1 AND state = 'ready' AND ${casGuard}
-          AND id NOT IN (SELECT media_id FROM document_media WHERE document_id = ?1)`,
+          AND id NOT IN (SELECT media_id FROM document_media WHERE document_id = ?1)
+          AND id NOT IN (SELECT media_id FROM archive_media WHERE document_id = ?1)`,
     ).bind(row.id, nextRevision, update.mutationId, options.now),
   );
   statements.push(
     env.DB.prepare(
       `UPDATE media SET unreferenced_at = NULL
         WHERE document_id = ?1 AND ${casGuard}
-          AND id IN (SELECT media_id FROM document_media WHERE document_id = ?1)`,
+          AND (id IN (SELECT media_id FROM document_media WHERE document_id = ?1)
+            OR id IN (SELECT media_id FROM archive_media WHERE document_id = ?1))`,
     ).bind(row.id, nextRevision, update.mutationId),
   );
 

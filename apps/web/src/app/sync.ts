@@ -41,9 +41,13 @@ export type SyncState =
 
 export interface SyncCallbacks {
   getDocument: () => DocumentModel;
-  applyRemote: (document: DocumentModel) => void;
+  applyRemote: (document: DocumentModel, info?: { archivedReset?: boolean }) => void;
   onState: (state: SyncState, detail?: string) => void;
-  onConflict: (details: { local: DocumentModel; remote: DocumentModel }) => Promise<"keep-local" | "use-remote">;
+  onConflict: (details: {
+    local: DocumentModel;
+    remote: DocumentModel;
+    archivedReset?: boolean;
+  }) => Promise<"keep-local" | "use-remote">;
   isSafePoint: () => boolean;
 }
 
@@ -95,12 +99,14 @@ export class SyncEngine {
   private readonly vaultKey: Uint8Array;
 
   private baseEtag: string | null = null;
+  private baseSyncEpoch = 1;
   /**
    * The encryptedRevision of the copy at the base: the number this page
    * decrypted or sealed itself. The server's own `revision` counter is not
    * authenticated and is never used to build the next save.
    */
   private baseRevision = -1;
+  private syncingPromise: Promise<void> | null = null;
   private editGeneration = 0;
   private committedGeneration = 0;
   private inFlight: {
@@ -160,6 +166,7 @@ export class SyncEngine {
     vaultKey: Uint8Array;
     /** Base revision/ETag of the document already loaded into the editor. */
     baseEtag?: string | null;
+    baseSyncEpoch?: number;
     baseRevision?: number;
     /** Highest revision this device has seen (rollback detection, §10.4). */
     revisions: RevisionGuard;
@@ -183,6 +190,7 @@ export class SyncEngine {
     this.keyVersion = options.keyVersion;
     this.vaultKey = options.vaultKey;
     this.baseEtag = options.baseEtag ?? null;
+    this.baseSyncEpoch = options.baseSyncEpoch ?? 1;
     this.baseRevision = options.baseRevision ?? -1;
     this.drafts = new DraftScheduler({
       delayMs: DRAFT_WINDOW_MS,
@@ -346,10 +354,156 @@ export class SyncEngine {
       return;
     }
     this.syncing = true;
+    const run = this.pushOnce().finally(() => {
+      this.syncing = false;
+      if (this.syncingPromise === run) this.syncingPromise = null;
+    });
+    this.syncingPromise = run;
+    await run;
+  }
+
+  /**
+   * Runs an atomic archive-and-blank-reset serialized against normal saves so
+   * no debounced PUT races with POST /api/v1/archives.
+   *
+   * Returns:
+   * - `"ok"`: archive committed and caller should swap editor to `emptyDocument`.
+   * - `"edited-during-archive"`: archive committed, but local edits landed while
+   *   in flight; base advanced to blank and local edits/draft are preserved to save.
+   * - `"superseded"`: archive committed, but another device already wrote a newer
+   *   revision; base is kept/refreshed from the server without blanking the editor.
+   * - `"conflict"` / `"stopped"` / `"offline"`.
+   */
+  async archiveAndReset(
+    perform: (context: {
+      etag: string;
+      syncEpoch: number;
+      revision: number;
+      document: DocumentModel;
+    }) => Promise<{
+      etag: string;
+      syncEpoch: number;
+      revision: number;
+      mutationId: string;
+      expectedMutationId: string;
+      emptyDocument: DocumentModel;
+    }>,
+  ): Promise<"ok" | "edited-during-archive" | "superseded" | "conflict" | "stopped" | "offline"> {
+    if (this.stopped || this.rollbackRefused) return "stopped";
+    if (this.debounceTimer !== null) {
+      window.clearTimeout(this.debounceTimer);
+      this.debounceTimer = null;
+    }
+    if (this.maxWaitTimer !== null) {
+      window.clearTimeout(this.maxWaitTimer);
+      this.maxWaitTimer = null;
+    }
+    if (this.retryTimer !== null) {
+      window.clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
+    while (this.syncingPromise) {
+      await this.syncingPromise;
+    }
+    if (this.stopped || this.rollbackRefused) return "stopped";
+
+    this.syncing = true;
+    const run = (async (): Promise<
+      "ok" | "edited-during-archive" | "superseded" | "conflict" | "stopped" | "offline"
+    > => {
+      if (this.baseEtag === null) {
+        await this.refreshRemote({ force: true });
+        if (this.stopped || this.rollbackRefused) return "stopped";
+        if (this.baseEtag === null) {
+          this.callbacks.onState("offline", t("サーバーに接続できません。"));
+          return "offline";
+        }
+      }
+      const baseWhenSent = this.baseEtag;
+      const generationAtStart = this.editGeneration;
+      const currentDoc = snapshotOf(this.callbacks.getDocument());
+      try {
+        const result = await perform({
+          etag: baseWhenSent,
+          syncEpoch: this.baseSyncEpoch,
+          revision: this.baseRevision,
+          document: currentDoc,
+        });
+        if (this.stopped) return "stopped";
+        this.revisions.record(result.revision);
+
+        // Case A: A concurrent poll already advanced the base past what we sent
+        // (e.g. another tab saved r5 while our r4 reset response was in flight).
+        // Keep that newer base and do NOT blank out the editor.
+        if (this.baseEtag !== baseWhenSent) {
+          this.announceChange();
+          if (this.dirty) this.scheduleSave();
+          return "superseded";
+        }
+
+        // Case B: Idempotent replay returned a newer mutation saved by another
+        // device after our blank reset landed. Never pair emptyDocument with
+        // that later ETag; fetch the real latest copy unconditionally instead.
+        if (result.mutationId !== result.expectedMutationId) {
+          const editedWhileInFlight = this.editGeneration !== generationAtStart;
+          this.inFlight = null;
+          this.forgetUnconfirmed();
+          if (!editedWhileInFlight) {
+            this.dirty = false;
+            this.forceSave = false;
+            await this.drafts.clear();
+          }
+          this.announceChange();
+          await this.refreshRemote({ force: true });
+          if (this.dirty) this.scheduleSave();
+          return "superseded";
+        }
+
+        // Normal case: our blank reset is the current server copy.
+        this.baseEtag = result.etag.replace(/^W\//, "");
+        this.baseSyncEpoch = result.syncEpoch;
+        this.baseRevision = result.revision;
+        this.baseDocument = snapshotOf(result.emptyDocument);
+        this.unopenedBase = null;
+        this.inFlight = null;
+        this.refusedGeneration = -1;
+        this.backoffMs = 1000;
+        this.forgetUnconfirmed();
+
+        // Case C: Local edits or attachments arrived while POST /archives was
+        // in flight. Keep them dirty and schedule a save onto the new blank base
+        // rather than discarding them.
+        if (this.editGeneration !== generationAtStart) {
+          this.dirty = true;
+          this.forceSave = false;
+          this.announceChange();
+          this.scheduleSave();
+          return "edited-during-archive";
+        }
+
+        this.dirty = false;
+        this.forceSave = false;
+        await this.drafts.clear();
+        this.announceChange();
+        return "ok";
+      } catch (error) {
+        if (this.stopped) return "stopped";
+        if (error instanceof ApiRequestError && error.status === 412) {
+          this.dirty = true;
+          await this.resolvePrecondition();
+          return "conflict";
+        }
+        if (this.dirty) this.scheduleSave();
+        throw error;
+      }
+    })();
+    const settled = run.then(() => undefined, () => undefined);
+    this.syncingPromise = settled;
     try {
-      await this.pushOnce();
+      return await run;
     } finally {
       this.syncing = false;
+      if (this.syncingPromise === settled) this.syncingPromise = null;
     }
   }
 
@@ -692,10 +846,12 @@ export class SyncEngine {
     this.forgetUnconfirmed();
 
     const local = this.callbacks.getDocument();
+    const archivedReset = remote.data.syncEpoch > this.baseSyncEpoch;
     // Equality is decided on the normalized common model, never on ciphertext
     // bytes (randomized nonces would differ even for identical content).
     if (normalizedEqual(local, remoteDocument)) {
       this.baseEtag = remote.etag ?? this.baseEtag;
+      this.baseSyncEpoch = remote.data.syncEpoch;
       this.baseRevision = remote.data.encryptedRevision;
       this.baseDocument = snapshotOf(remoteDocument);
       this.dirty = false;
@@ -709,6 +865,7 @@ export class SyncEngine {
       // lost; what is on screen simply continues from it. Save on top of it —
       // there is no other writer to ask the user about.
       this.baseEtag = remote.etag ?? this.baseEtag;
+      this.baseSyncEpoch = remote.data.syncEpoch;
       this.baseRevision = remote.data.encryptedRevision;
       this.baseDocument = snapshotOf(remoteDocument);
       this.scheduleSave();
@@ -729,7 +886,7 @@ export class SyncEngine {
     }
 
     this.callbacks.onState("conflict", t("競合があります。"));
-    const decision = await this.callbacks.onConflict({ local, remote: remoteDocument });
+    const decision = await this.callbacks.onConflict({ local, remote: remoteDocument, archivedReset });
     // The page stopped while the question was open — it was locked, or a read
     // refused a rollback. It no longer syncs: no answer replaces the screen
     // or gives the draft up.
@@ -774,9 +931,11 @@ export class SyncEngine {
     }
     if (decision === "use-remote") {
       const baseBeforeAnswer = this.baseEtag;
+      const syncEpochBeforeAnswer = this.baseSyncEpoch;
       const revisionBeforeAnswer = this.baseRevision;
       const documentBeforeAnswer = this.baseDocument;
       this.baseEtag = remote.etag ?? null;
+      this.baseSyncEpoch = remote.data.syncEpoch;
       this.baseRevision = remote.data.encryptedRevision;
       this.baseDocument = snapshotOf(remoteDocument);
       this.dirty = false;
@@ -791,18 +950,20 @@ export class SyncEngine {
         // have committed new text), the save is refused again, and the
         // question is asked again on what is then on screen.
         this.baseEtag = baseBeforeAnswer;
+        this.baseSyncEpoch = syncEpochBeforeAnswer;
         this.baseRevision = revisionBeforeAnswer;
         this.baseDocument = documentBeforeAnswer;
         this.callbacks.onState("idle");
         return;
       }
-      this.callbacks.applyRemote(remoteDocument);
+      this.callbacks.applyRemote(remoteDocument, { archivedReset });
       this.callbacks.onState("saved");
       return;
     }
     if (decision === "keep-local") {
       // Keep editing; the next save uses the refreshed base ETag.
       this.baseEtag = remote.etag ?? this.baseEtag;
+      this.baseSyncEpoch = remote.data.syncEpoch;
       this.baseRevision = remote.data.encryptedRevision;
       this.baseDocument = snapshotOf(remoteDocument);
       this.inFlight = null;
@@ -938,6 +1099,7 @@ export class SyncEngine {
         if (normalizedEqual(this.callbacks.getDocument(), remoteDocument)) {
           // The content already converged: adopt the newer base and stop.
           this.baseEtag = result.etag ?? this.baseEtag;
+          this.baseSyncEpoch = result.data.syncEpoch;
           this.baseRevision = result.data.encryptedRevision;
           this.baseDocument = snapshotOf(remoteDocument);
           this.dirty = false;
@@ -961,11 +1123,13 @@ export class SyncEngine {
       // checked on its own. The base stays as it is, so the next poll fetches
       // the same copy again and applies it once the input has settled.
       if (!this.callbacks.isSafePoint()) return;
+      const archivedReset = result.data.syncEpoch > this.baseSyncEpoch;
       this.baseEtag = result.etag ?? this.baseEtag;
+      this.baseSyncEpoch = result.data.syncEpoch;
       this.baseRevision = result.data.encryptedRevision;
       this.baseDocument = snapshotOf(remoteDocument);
       this.forgetUnconfirmed();
-      this.callbacks.applyRemote(remoteDocument);
+      this.callbacks.applyRemote(remoteDocument, { archivedReset });
     } catch (error) {
       if (error instanceof ApiRequestError && error.status === 401) {
         this.callbacks.onState("auth-expired", t("再ログインが必要です。"));

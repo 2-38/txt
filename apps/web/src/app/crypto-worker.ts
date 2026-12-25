@@ -12,6 +12,9 @@
 import {
   aesGcmDecrypt,
   aesGcmEncrypt,
+  archiveBodyAad,
+  archiveMetaAad,
+  deriveArchiveKey,
   deriveDocumentKey,
   documentAad,
   mediaChunkAad,
@@ -21,6 +24,8 @@ import {
 import { fromBase64Url, toBase64Url } from "../../../../packages/protocol/src/base64url.ts";
 import { repairOrphanedMedia, validateDocument } from "../../../../packages/protocol/src/document.ts";
 import type { DocumentModel, MediaInfo } from "../../../../packages/protocol/src/document.ts";
+import { validateArchiveMeta } from "../../../../packages/protocol/src/archive.ts";
+import type { ArchiveMeta } from "../../../../packages/protocol/src/archive.ts";
 
 interface UnlockMessage {
   type: "unlock";
@@ -83,13 +88,49 @@ interface DecryptChunkMessage {
   ciphertext: ArrayBuffer;
 }
 
+interface EncryptArchiveMessage {
+  type: "encrypt-archive";
+  requestId: string;
+  archiveId: string;
+  sourceRevision: number;
+  formatVersion: number;
+  keyVersion: number;
+  metaJson: string;
+  bodyJson: string;
+}
+
+interface DecryptArchiveMetaMessage {
+  type: "decrypt-archive-meta";
+  requestId: string;
+  archiveId: string;
+  sourceRevision: number;
+  formatVersion: number;
+  keyVersion: number;
+  metaNonce: string;
+  metaCiphertext: string;
+}
+
+interface DecryptArchiveBodyMessage {
+  type: "decrypt-archive-body";
+  requestId: string;
+  archiveId: string;
+  sourceRevision: number;
+  formatVersion: number;
+  keyVersion: number;
+  bodyNonce: string;
+  bodyCiphertext: string;
+}
+
 type Incoming =
   | UnlockMessage
   | LockMessage
   | EncryptMessage
   | DecryptMessage
   | EncryptChunkMessage
-  | DecryptChunkMessage;
+  | DecryptChunkMessage
+  | EncryptArchiveMessage
+  | DecryptArchiveMetaMessage
+  | DecryptArchiveBodyMessage;
 
 interface SessionKeys {
   vaultKey: Uint8Array;
@@ -236,6 +277,145 @@ async function handleDecryptChunk(message: DecryptChunkMessage): Promise<void> {
   );
 }
 
+async function handleEncryptArchive(message: EncryptArchiveMessage): Promise<void> {
+  const keys = requireSession();
+  const archiveKey = await deriveArchiveKey(
+    keys.vaultKey,
+    message.archiveId,
+    keys.accountId,
+    keys.documentId,
+    message.keyVersion,
+  );
+  const metaAad = archiveMetaAad(
+    message.formatVersion,
+    message.keyVersion,
+    keys.accountId,
+    keys.documentId,
+    message.archiveId,
+    message.sourceRevision,
+  );
+  const bodyAad = archiveBodyAad(
+    message.formatVersion,
+    message.keyVersion,
+    keys.accountId,
+    keys.documentId,
+    message.archiveId,
+    message.sourceRevision,
+  );
+  const encoder = new TextEncoder();
+  const metaNonce = randomBytes(12);
+  const bodyNonce = randomBytes(12);
+  const [metaCiphertext, bodyCiphertext] = await Promise.all([
+    aesGcmEncrypt(archiveKey, metaNonce, encoder.encode(message.metaJson), metaAad),
+    aesGcmEncrypt(archiveKey, bodyNonce, encoder.encode(message.bodyJson), bodyAad),
+  ]);
+  post({
+    type: "encrypted-archive",
+    requestId: message.requestId,
+    metaNonce: toBase64Url(metaNonce),
+    metaCiphertext: toBase64Url(metaCiphertext),
+    bodyNonce: toBase64Url(bodyNonce),
+    bodyCiphertext: toBase64Url(bodyCiphertext),
+  });
+}
+
+async function handleDecryptArchiveMeta(message: DecryptArchiveMetaMessage): Promise<void> {
+  const keys = requireSession();
+  const archiveKey = await deriveArchiveKey(
+    keys.vaultKey,
+    message.archiveId,
+    keys.accountId,
+    keys.documentId,
+    message.keyVersion,
+  );
+  const aad = archiveMetaAad(
+    message.formatVersion,
+    message.keyVersion,
+    keys.accountId,
+    keys.documentId,
+    message.archiveId,
+    message.sourceRevision,
+  );
+  try {
+    const plaintext = await aesGcmDecrypt(
+      archiveKey,
+      fromBase64Url(message.metaNonce),
+      fromBase64Url(message.metaCiphertext),
+      aad,
+    );
+    const parsed: unknown = JSON.parse(new TextDecoder().decode(plaintext));
+    const issues = validateArchiveMeta(parsed);
+    if (issues.length > 0) {
+      post({
+        type: "decrypt-failed",
+        requestId: message.requestId,
+        reason: `validation: ${issues.join("; ")}`,
+      });
+      return;
+    }
+    post({
+      type: "decrypted-archive-meta",
+      requestId: message.requestId,
+      meta: parsed as ArchiveMeta,
+    });
+  } catch (error) {
+    post({
+      type: "decrypt-failed",
+      requestId: message.requestId,
+      reason: (error as Error).message,
+    });
+  }
+}
+
+async function handleDecryptArchiveBody(message: DecryptArchiveBodyMessage): Promise<void> {
+  const keys = requireSession();
+  const archiveKey = await deriveArchiveKey(
+    keys.vaultKey,
+    message.archiveId,
+    keys.accountId,
+    keys.documentId,
+    message.keyVersion,
+  );
+  const aad = archiveBodyAad(
+    message.formatVersion,
+    message.keyVersion,
+    keys.accountId,
+    keys.documentId,
+    message.archiveId,
+    message.sourceRevision,
+  );
+  try {
+    const plaintext = await aesGcmDecrypt(
+      archiveKey,
+      fromBase64Url(message.bodyNonce),
+      fromBase64Url(message.bodyCiphertext),
+      aad,
+    );
+    const parsed: unknown = JSON.parse(new TextDecoder().decode(plaintext));
+    const repaired = repairOrphanedMedia(parsed);
+    if (!repaired) {
+      const issues = validateDocument(parsed);
+      post({
+        type: "decrypt-failed",
+        requestId: message.requestId,
+        reason: `validation: ${issues.join("; ")}`,
+      });
+      return;
+    }
+    post({
+      type: "decrypted-archive-body",
+      requestId: message.requestId,
+      document: repaired.document,
+    });
+  } catch (error) {
+    post({
+      type: "decrypt-failed",
+      requestId: message.requestId,
+      reason: (error as Error).message,
+    });
+  }
+}
+
 function post(message: Record<string, unknown>, transfer: Transferable[] = []): void {
   (self as unknown as { postMessage(data: unknown, transfer?: Transferable[]): void }).postMessage(
     message,
@@ -274,6 +454,15 @@ self.addEventListener("message", (event: MessageEvent<Incoming>) => {
           break;
         case "decrypt-chunk":
           await handleDecryptChunk(message);
+          break;
+        case "encrypt-archive":
+          await handleEncryptArchive(message);
+          break;
+        case "decrypt-archive-meta":
+          await handleDecryptArchiveMeta(message);
+          break;
+        case "decrypt-archive-body":
+          await handleDecryptArchiveBody(message);
           break;
       }
     } catch (error) {

@@ -27,6 +27,7 @@ import { history, redo, undo } from "prosemirror-history";
 
 import { newId, SCHEMA_VERSION } from "../../../../packages/protocol/src/document.ts";
 import type { Block, DocumentModel, MediaInfo } from "../../../../packages/protocol/src/document.ts";
+import { formatMediaPlaceholder } from "../../../../packages/protocol/src/archive.ts";
 import { insertMediaAtCaret, insertMediaBlock } from "./document-blocks.ts";
 import { t } from "./i18n.ts";
 
@@ -562,6 +563,60 @@ function buildPlaceholder(mediaId: string): HTMLElement {
   element.setAttribute("data-media-id", mediaId);
   element.textContent = t("読み込み中のメディア");
   return element;
+}
+
+/**
+ * Creates a strictly read-only ProseMirror view for past backup inspection.
+ * Supports text selection/copy and media playback while refusing all edits.
+ */
+export function createReadOnlyView(
+  host: HTMLElement,
+  document: DocumentModel,
+  options: EditorOptions,
+): EditorView {
+  const doc = buildDocFromDocument(document);
+  const state = EditorState.create({ schema, doc });
+  return new EditorView(host, {
+    state,
+    editable: () => false,
+    clipboardTextSerializer: (slice) => {
+      if (slice.content.childCount === 1 && slice.content.firstChild?.type.name === "paragraph") {
+        return slice.content.firstChild.textContent;
+      }
+      const parts: string[] = [];
+      slice.content.forEach((node) => {
+        if (node.type.name === MEDIA_NODE) {
+          const mediaId = node.attrs.mediaId as string;
+          const kind = node.attrs.kind as string | undefined;
+          parts.push(formatMediaPlaceholder(options.getMediaInfo(mediaId), kind));
+        } else if (node.textContent.length > 0) {
+          parts.push(node.textContent);
+        }
+      });
+      return parts.join("\n");
+    },
+    attributes: {
+      spellcheck: "false",
+      translate: "no",
+      class: "txt-editor-surface txt-readonly-surface",
+      role: "document",
+      "aria-readonly": "true",
+    },
+    nodeViews: {
+      [MEDIA_NODE]: (node) => {
+        const mediaId = node.attrs.mediaId as string;
+        const blockId = (node.attrs.id as string | undefined) ?? newId();
+        const info = options.getMediaInfo(mediaId);
+        const dom = info ? options.renderMedia(mediaId, info) : buildPlaceholder(mediaId);
+        dom.setAttribute("data-block-id", blockId);
+        return {
+          dom,
+          update: () => false,
+          ignoreMutation: () => true,
+        };
+      },
+    },
+  });
 }
 
 

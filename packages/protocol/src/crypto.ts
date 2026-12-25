@@ -241,6 +241,66 @@ export function draftAad(
 }
 
 /* ------------------------------------------------------------------ */
+/* §6.3 read-only archive key + AADs                                   */
+/* ------------------------------------------------------------------ */
+
+/** archiveKey = HKDF-SHA256(VaultKey, archiveId16, Encode("txt/v1/archive-key", accountId16, documentId16, keyVersion), 32) */
+export function deriveArchiveKey(
+  vaultKey: Uint8Array,
+  archiveId: string,
+  accountId: string,
+  documentId: string,
+  keyVersion: number,
+): Promise<Uint8Array> {
+  return hkdf(
+    vaultKey,
+    uuidToBytes(archiveId),
+    encode("txt/v1/archive-key", uuidToBytes(accountId), uuidToBytes(documentId), keyVersion),
+    KEY_BYTES,
+  );
+}
+
+/** archiveMetaAAD = Encode("txt/v1/archive-meta", formatVersion, keyVersion, accountId16, documentId16, archiveId16, sourceRevision) */
+export function archiveMetaAad(
+  formatVersion: number,
+  keyVersion: number,
+  accountId: string,
+  documentId: string,
+  archiveId: string,
+  sourceRevision: number,
+): Uint8Array {
+  return encode(
+    "txt/v1/archive-meta",
+    formatVersion,
+    keyVersion,
+    uuidToBytes(accountId),
+    uuidToBytes(documentId),
+    uuidToBytes(archiveId),
+    sourceRevision,
+  );
+}
+
+/** archiveBodyAAD = Encode("txt/v1/archive-body", formatVersion, keyVersion, accountId16, documentId16, archiveId16, sourceRevision) */
+export function archiveBodyAad(
+  formatVersion: number,
+  keyVersion: number,
+  accountId: string,
+  documentId: string,
+  archiveId: string,
+  sourceRevision: number,
+): Uint8Array {
+  return encode(
+    "txt/v1/archive-body",
+    formatVersion,
+    keyVersion,
+    uuidToBytes(accountId),
+    uuidToBytes(documentId),
+    uuidToBytes(archiveId),
+    sourceRevision,
+  );
+}
+
+/* ------------------------------------------------------------------ */
 /* §11.2 media chunk container                                         */
 /* ------------------------------------------------------------------ */
 

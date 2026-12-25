@@ -148,7 +148,8 @@ routes.delete("/uploads/:id", async (c) => {
 
 /**
  * GET/HEAD /api/v1/media/:id/cipher — ciphertext with Range support.
- * Only ready objects referenced by the caller's current document are served.
+ * Only ready objects referenced by the caller's live document or any of their
+ * read-only archives are served.
  */
 routes.on(["GET", "HEAD"], "/:id/cipher", async (c) => {
   const auth = await requireAuth(c);
@@ -157,8 +158,11 @@ routes.on(["GET", "HEAD"], "/:id/cipher", async (c) => {
   const row = await c.env.DB.prepare(
     `SELECT m.*, d.id AS doc_id FROM media m
        JOIN documents d ON d.id = m.document_id
-       JOIN document_media dm ON dm.media_id = m.id AND dm.document_id = d.id
-      WHERE m.id = ?1 AND d.account_id = ?2 AND m.state = 'ready'`,
+      WHERE m.id = ?1 AND d.account_id = ?2 AND m.state = 'ready'
+        AND (EXISTS (SELECT 1 FROM document_media dm
+                      WHERE dm.document_id = d.id AND dm.media_id = m.id)
+          OR EXISTS (SELECT 1 FROM archive_media am
+                      WHERE am.document_id = d.id AND am.media_id = m.id))`,
   )
     .bind(c.req.param("id"), auth.accountId)
     .first<Parameters<typeof serveCipher>[1]["media"]>();
