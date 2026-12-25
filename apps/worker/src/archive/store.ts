@@ -403,11 +403,18 @@ export async function createArchiveAndReset(
   }
 
   // 3. Single atomic D1 transaction: CAS-update documents first, then guard
-  //    every following statement by the CAS having applied.
+  //    every following statement by BOTH the CAS post-state AND this archive's
+  //    unique (document_id, source_sync_epoch, source_revision) + payload_hash32
+  //    so a raced request whose UPDATE matched 0 rows can never insert a second
+  //    archive or mutate media references.
   const nextSyncEpoch = row.sync_epoch + 1;
   const nextRevision = row.revision + 1;
   const casGuard = `EXISTS (SELECT 1 FROM documents d
      WHERE d.id = ?1 AND d.sync_epoch = ?2 AND d.revision = ?3 AND d.mutation_id = ?4)`;
+  const archiveOwnedGuard = `EXISTS (SELECT 1 FROM document_archives a
+     WHERE a.id = ?5 AND a.account_id = ?6 AND a.document_id = ?1
+       AND a.source_sync_epoch = ?7 AND a.source_revision = ?8
+       AND a.payload_hash32 = ?9)`;
 
   const statements: D1PreparedStatement[] = [];
   statements.push(
@@ -417,6 +424,8 @@ export async function createArchiveAndReset(
               nonce = ?10, ciphertext = ?11, last_payload_hash32 = ?12, updated_at = ?13
         WHERE id = ?1 AND account_id = ?2 AND sync_epoch = ?3 AND revision = ?4 AND mutation_id = ?5
           AND NOT EXISTS (SELECT 1 FROM document_archives WHERE id = ?14)
+          AND NOT EXISTS (SELECT 1 FROM document_archives
+                           WHERE document_id = ?1 AND source_sync_epoch = ?3 AND source_revision = ?4)
           AND (SELECT COUNT(*) FROM document_archives WHERE account_id = ?2) < ?15
           AND (SELECT COALESCE(SUM(body_bytes), 0) FROM document_archives WHERE account_id = ?2) + ?16 <= ?17
           AND (?18 = 0 OR (SELECT COUNT(*) FROM json_each(?19) j
@@ -453,7 +462,10 @@ export async function createArchiveAndReset(
           format_version, key_version, meta_nonce, meta_ciphertext,
           body_nonce, body_ciphertext, body_bytes, payload_hash32, created_at)
        SELECT ?5, ?6, ?1, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17
-        WHERE ${casGuard}`,
+        WHERE ${casGuard}
+          AND NOT EXISTS (SELECT 1 FROM document_archives WHERE id = ?5)
+          AND NOT EXISTS (SELECT 1 FROM document_archives
+                           WHERE document_id = ?1 AND source_sync_epoch = ?7 AND source_revision = ?8)`,
     ).bind(
       row.id,
       nextSyncEpoch,
@@ -478,20 +490,24 @@ export async function createArchiveAndReset(
   if (refCount > 0) {
     statements.push(
       env.DB.prepare(
-        `INSERT INTO archive_media (archive_id, document_id, media_id)
-         SELECT ?5, ?1, j.value FROM json_each(?6) j
+        `INSERT OR IGNORE INTO archive_media (archive_id, document_id, media_id)
+         SELECT ?5, ?1, j.value FROM json_each(?10) j
           WHERE ${casGuard}
+            AND ${archiveOwnedGuard}
             AND EXISTS (SELECT 1 FROM media m
                          WHERE m.id = j.value AND m.document_id = ?1
-                           AND m.account_id = ?7 AND m.state = 'ready')`,
+                           AND m.account_id = ?6 AND m.state = 'ready')`,
       ).bind(
         row.id,
         nextSyncEpoch,
         nextRevision,
         input.nextDocument.mutationId,
         input.archiveId,
-        idsJson,
         accountId,
+        row.sync_epoch,
+        row.revision,
+        payloadHash,
+        idsJson,
       ),
     );
   }
@@ -499,26 +515,57 @@ export async function createArchiveAndReset(
   statements.push(
     env.DB.prepare(
       `DELETE FROM document_media
-        WHERE document_id = ?1 AND ${casGuard}`,
-    ).bind(row.id, nextSyncEpoch, nextRevision, input.nextDocument.mutationId),
+        WHERE document_id = ?1 AND ${casGuard} AND ${archiveOwnedGuard}`,
+    ).bind(
+      row.id,
+      nextSyncEpoch,
+      nextRevision,
+      input.nextDocument.mutationId,
+      input.archiveId,
+      accountId,
+      row.sync_epoch,
+      row.revision,
+      payloadHash,
+    ),
   );
 
   statements.push(
     env.DB.prepare(
-      `UPDATE media SET unreferenced_at = COALESCE(unreferenced_at, ?5)
-        WHERE document_id = ?1 AND state = 'ready' AND ${casGuard}
+      `UPDATE media SET unreferenced_at = COALESCE(unreferenced_at, ?10)
+        WHERE document_id = ?1 AND state = 'ready' AND ${casGuard} AND ${archiveOwnedGuard}
           AND id NOT IN (SELECT media_id FROM document_media WHERE document_id = ?1)
           AND id NOT IN (SELECT media_id FROM archive_media WHERE document_id = ?1)`,
-    ).bind(row.id, nextSyncEpoch, nextRevision, input.nextDocument.mutationId, now),
+    ).bind(
+      row.id,
+      nextSyncEpoch,
+      nextRevision,
+      input.nextDocument.mutationId,
+      input.archiveId,
+      accountId,
+      row.sync_epoch,
+      row.revision,
+      payloadHash,
+      now,
+    ),
   );
 
   statements.push(
     env.DB.prepare(
       `UPDATE media SET unreferenced_at = NULL
-        WHERE document_id = ?1 AND ${casGuard}
+        WHERE document_id = ?1 AND ${casGuard} AND ${archiveOwnedGuard}
           AND (id IN (SELECT media_id FROM document_media WHERE document_id = ?1)
             OR id IN (SELECT media_id FROM archive_media WHERE document_id = ?1))`,
-    ).bind(row.id, nextSyncEpoch, nextRevision, input.nextDocument.mutationId),
+    ).bind(
+      row.id,
+      nextSyncEpoch,
+      nextRevision,
+      input.nextDocument.mutationId,
+      input.archiveId,
+      accountId,
+      row.sync_epoch,
+      row.revision,
+      payloadHash,
+    ),
   );
 
   const results = await env.DB.batch(statements);

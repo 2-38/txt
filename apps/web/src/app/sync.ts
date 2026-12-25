@@ -365,6 +365,14 @@ export class SyncEngine {
   /**
    * Runs an atomic archive-and-blank-reset serialized against normal saves so
    * no debounced PUT races with POST /api/v1/archives.
+   *
+   * Returns:
+   * - `"ok"`: archive committed and caller should swap editor to `emptyDocument`.
+   * - `"edited-during-archive"`: archive committed, but local edits landed while
+   *   in flight; base advanced to blank and local edits/draft are preserved to save.
+   * - `"superseded"`: archive committed, but another device already wrote a newer
+   *   revision; base is kept/refreshed from the server without blanking the editor.
+   * - `"conflict"` / `"stopped"` / `"offline"`.
    */
   async archiveAndReset(
     perform: (context: {
@@ -376,9 +384,11 @@ export class SyncEngine {
       etag: string;
       syncEpoch: number;
       revision: number;
+      mutationId: string;
+      expectedMutationId: string;
       emptyDocument: DocumentModel;
     }>,
-  ): Promise<"ok" | "conflict" | "stopped" | "offline"> {
+  ): Promise<"ok" | "edited-during-archive" | "superseded" | "conflict" | "stopped" | "offline"> {
     if (this.stopped || this.rollbackRefused) return "stopped";
     if (this.debounceTimer !== null) {
       window.clearTimeout(this.debounceTimer);
@@ -398,7 +408,9 @@ export class SyncEngine {
     if (this.stopped || this.rollbackRefused) return "stopped";
 
     this.syncing = true;
-    const run = (async (): Promise<"ok" | "conflict" | "stopped" | "offline"> => {
+    const run = (async (): Promise<
+      "ok" | "edited-during-archive" | "superseded" | "conflict" | "stopped" | "offline"
+    > => {
       if (this.baseEtag === null) {
         await this.refreshRemote({ force: true });
         if (this.stopped || this.rollbackRefused) return "stopped";
@@ -407,27 +419,70 @@ export class SyncEngine {
           return "offline";
         }
       }
+      const baseWhenSent = this.baseEtag;
+      const generationAtStart = this.editGeneration;
       const currentDoc = snapshotOf(this.callbacks.getDocument());
       try {
         const result = await perform({
-          etag: this.baseEtag,
+          etag: baseWhenSent,
           syncEpoch: this.baseSyncEpoch,
           revision: this.baseRevision,
           document: currentDoc,
         });
         if (this.stopped) return "stopped";
         this.revisions.record(result.revision);
+
+        // Case A: A concurrent poll already advanced the base past what we sent
+        // (e.g. another tab saved r5 while our r4 reset response was in flight).
+        // Keep that newer base and do NOT blank out the editor.
+        if (this.baseEtag !== baseWhenSent) {
+          this.announceChange();
+          if (this.dirty) this.scheduleSave();
+          return "superseded";
+        }
+
+        // Case B: Idempotent replay returned a newer mutation saved by another
+        // device after our blank reset landed. Never pair emptyDocument with
+        // that later ETag; fetch the real latest copy unconditionally instead.
+        if (result.mutationId !== result.expectedMutationId) {
+          const editedWhileInFlight = this.editGeneration !== generationAtStart;
+          this.inFlight = null;
+          this.forgetUnconfirmed();
+          if (!editedWhileInFlight) {
+            this.dirty = false;
+            this.forceSave = false;
+            await this.drafts.clear();
+          }
+          this.announceChange();
+          await this.refreshRemote({ force: true });
+          if (this.dirty) this.scheduleSave();
+          return "superseded";
+        }
+
+        // Normal case: our blank reset is the current server copy.
         this.baseEtag = result.etag.replace(/^W\//, "");
         this.baseSyncEpoch = result.syncEpoch;
         this.baseRevision = result.revision;
         this.baseDocument = snapshotOf(result.emptyDocument);
         this.unopenedBase = null;
-        this.dirty = false;
-        this.forceSave = false;
         this.inFlight = null;
         this.refusedGeneration = -1;
         this.backoffMs = 1000;
         this.forgetUnconfirmed();
+
+        // Case C: Local edits or attachments arrived while POST /archives was
+        // in flight. Keep them dirty and schedule a save onto the new blank base
+        // rather than discarding them.
+        if (this.editGeneration !== generationAtStart) {
+          this.dirty = true;
+          this.forceSave = false;
+          this.announceChange();
+          this.scheduleSave();
+          return "edited-during-archive";
+        }
+
+        this.dirty = false;
+        this.forceSave = false;
         await this.drafts.clear();
         this.announceChange();
         return "ok";

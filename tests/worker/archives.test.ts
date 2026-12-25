@@ -218,6 +218,20 @@ describe("read-only archives API", () => {
     });
     expect(notModRes.status).toBe(304);
 
+    // RFC 9110 §13.1.2: comma-separated If-None-Match list and wildcard `*` also return 304.
+    const listNotMod = await SELF.fetch(`${BASE}/api/v1/archives/${payload.archiveId}`, {
+      headers: { cookie: account.cookie, "if-none-match": `"other", ${archiveEtag}` },
+    });
+    expect(listNotMod.status).toBe(304);
+    const wildcardNotMod = await SELF.fetch(`${BASE}/api/v1/archives/${payload.archiveId}`, {
+      headers: { cookie: account.cookie, "if-none-match": "*" },
+    });
+    expect(wildcardNotMod.status).toBe(304);
+    const missingWildcard = await SELF.fetch(`${BASE}/api/v1/archives/${crypto.randomUUID()}`, {
+      headers: { cookie: account.cookie, "if-none-match": "*" },
+    });
+    expect(missingWildcard.status).toBe(404);
+
     // Immutability: PUT and PATCH are not allowed (404).
     const putRes = await SELF.fetch(`${BASE}/api/v1/archives/${payload.archiveId}`, {
       method: "PUT",
@@ -267,6 +281,47 @@ describe("read-only archives API", () => {
     expect(conflictRes.status).toBe(409);
     const conflictJson = (await conflictRes.json()) as { error: { code: string } };
     expect(conflictJson.error.code).toBe("ARCHIVE_CONFLICT");
+
+    // Concurrent race: two different archiveIds sharing nextDocument.mutationId at the same source revision.
+    const raceAccount = await seedActiveAccount();
+    const sharedMutationId = crypto.randomUUID();
+    const raceEtag = `"d-${raceAccount.documentId}-e-1-r0"`;
+    const raceA = archiveCreatePayload({
+      nextDocument: {
+        mutationId: sharedMutationId,
+        encryptedRevision: 1,
+        nonce: randomB64(12),
+        ciphertext: randomB64(64),
+      },
+    });
+    const raceB = archiveCreatePayload({
+      nextDocument: {
+        mutationId: sharedMutationId,
+        encryptedRevision: 1,
+        nonce: randomB64(12),
+        ciphertext: randomB64(64),
+      },
+    });
+    const [resA, resB] = await Promise.all([
+      SELF.fetch(`${BASE}/api/v1/archives`, {
+        method: "POST",
+        headers: { ...webHeaders, "if-match": raceEtag, cookie: raceAccount.cookie },
+        body: JSON.stringify(raceA),
+      }),
+      SELF.fetch(`${BASE}/api/v1/archives`, {
+        method: "POST",
+        headers: { ...webHeaders, "if-match": raceEtag, cookie: raceAccount.cookie },
+        body: JSON.stringify(raceB),
+      }),
+    ]);
+    const statuses = [resA.status, resB.status].sort();
+    expect(statuses).toEqual([201, 412]);
+    const raceCount = await TEST_ENV.DB.prepare(
+      `SELECT COUNT(*) AS n FROM document_archives WHERE account_id = ?1`,
+    )
+      .bind(raceAccount.accountId)
+      .first<{ n: number }>();
+    expect(raceCount?.n).toBe(1);
   });
 
   it("rejects stale ETag (412), empty/tag-only ciphertext (422), oversized metadata (413), and unready media (422) without partial updates", async () => {

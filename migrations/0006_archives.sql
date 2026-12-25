@@ -21,6 +21,9 @@ CREATE TABLE IF NOT EXISTS document_archives (
 CREATE INDEX IF NOT EXISTS idx_archives_account_created
   ON document_archives(account_id, created_at DESC, id DESC);
 
+CREATE UNIQUE INDEX IF NOT EXISTS idx_archives_doc_source
+  ON document_archives(document_id, source_sync_epoch, source_revision);
+
 CREATE TABLE IF NOT EXISTS archive_media (
   archive_id  TEXT NOT NULL REFERENCES document_archives(id) ON DELETE CASCADE,
   document_id TEXT NOT NULL,

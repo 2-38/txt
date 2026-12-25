@@ -12,7 +12,7 @@
 
 import { TAG_BYTES } from "./crypto.ts";
 import { MAX_DOCUMENT_JSON_BYTES } from "./document.ts";
-import type { DocumentModel } from "./document.ts";
+import type { DocumentModel, MediaInfo, MediaKind } from "./document.ts";
 
 export const ARCHIVE_META_SCHEMA_VERSION = 1;
 export const MAX_ARCHIVES_PER_ACCOUNT = 100;
@@ -39,15 +39,44 @@ export function isEmptyDocumentModel(doc: DocumentModel): boolean {
   return true;
 }
 
-/** Extracts plain text from a DocumentModel for clipboard copy. */
+const MEDIA_KIND_LABEL: Record<MediaKind, string> = {
+  image: "画像",
+  video: "動画",
+  audio: "音声",
+};
+
+/**
+ * Plaintext placeholder for a media block on clipboard copy (spec §8).
+ * Never emits fileKey, noncePrefix, or other internal key material.
+ */
+export function formatMediaPlaceholder(
+  info: Pick<MediaInfo, "kind" | "name"> | undefined,
+  fallbackKind?: string,
+): string {
+  const kind = info?.kind ?? (fallbackKind as MediaKind | undefined);
+  const label = (kind && MEDIA_KIND_LABEL[kind]) || "添付";
+  const name = info?.name?.trim() ?? "";
+  return name.length > 0 ? `[${label}: ${name}]` : `[${label}]`;
+}
+
+/**
+ * Extracts plaintext from a DocumentModel for clipboard copy (spec §8).
+ * Text blocks are preserved; media blocks become `[画像: ファイル名]` etc.
+ */
 export function extractPlainText(doc: DocumentModel): string {
-  const textBlocks = doc.blocks.filter((block) => block.type === "text");
-  if (textBlocks.length === 0) return "";
-  if (textBlocks.length === 1) return textBlocks[0]!.text;
-  return textBlocks
-    .map((block) => block.text)
-    .filter((text) => text.length > 0)
-    .join("\n");
+  if (doc.blocks.length === 0) return "";
+  if (doc.blocks.length === 1 && doc.blocks[0]!.type === "text") {
+    return doc.blocks[0]!.text;
+  }
+  const parts: string[] = [];
+  for (const block of doc.blocks) {
+    if (block.type === "text") {
+      if (block.text.length > 0) parts.push(block.text);
+    } else {
+      parts.push(formatMediaPlaceholder(doc.media[block.mediaId]));
+    }
+  }
+  return parts.join("\n");
 }
 
 /** Builds the encrypted metadata payload for an archive snapshot. */

@@ -181,13 +181,15 @@ test("archives and resets to blank, views read-only backup, copies text, preserv
   expect(swRange.magic).toBe("RIFF");
   expect(swRange.wave).toBe("WAVE");
 
-  // Copy all button copies plain text (grant clipboard permissions first).
+  // Copy all button copies plain text + spec §8 media placeholders (grant clipboard permissions first).
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   await page.getByRole("button", { name: "全文コピー" }).click();
   await expect(page.getByRole("button", { name: "コピーしました" })).toBeVisible();
   const clipboardText = await page.evaluate(() => navigator.clipboard.readText());
   expect(clipboardText).toContain("最初のバックアップ本文");
   expect(clipboardText).toContain("二行目のメモ");
+  expect(clipboardText).toContain("[画像: sample.png]");
+  expect(clipboardText).toContain("[音声: tone.wav]");
 
   // 7. Delete the archive from detail view -> confirm -> empty state shown.
   await page.getByRole("button", { name: "削除" }).click();

@@ -44,12 +44,14 @@ function hex(bytes: Uint8Array): string {
 }
 
 describe("archive crypto contract (spec §6.3)", () => {
-  it("derives deterministic archiveKey, archiveMetaAad, and archiveBodyAad", async () => {
+  it("matches fixed known-answer vectors for archiveKey, archiveMetaAad, and archiveBodyAad", async () => {
     const key = await deriveArchiveKey(VAULT_KEY, ARCHIVE_ID, ACCOUNT_ID, DOCUMENT_ID, 1);
     expect(key.byteLength).toBe(32);
-    // Reproducible across calls with identical inputs.
-    const keyAgain = await deriveArchiveKey(VAULT_KEY, ARCHIVE_ID, ACCOUNT_ID, DOCUMENT_ID, 1);
-    expect(hex(keyAgain)).toBe(hex(key));
+    expect(hex(key)).toBe("40682ce29dd8d9194b8313650759f9bff68ae376f5f91ce657287c8d92118c34");
+
+    // Swapping accountId and documentId produces a distinct key.
+    const swapped = await deriveArchiveKey(VAULT_KEY, ARCHIVE_ID, DOCUMENT_ID, ACCOUNT_ID, 1);
+    expect(hex(swapped)).not.toBe(hex(key));
 
     // Domain-separated from documentKey even when mutationId === archiveId.
     const docKey = await deriveDocumentKey(VAULT_KEY, ARCHIVE_ID, ACCOUNT_ID, DOCUMENT_ID, 1);
@@ -57,9 +59,24 @@ describe("archive crypto contract (spec §6.3)", () => {
 
     const metaAad = archiveMetaAad(1, 1, ACCOUNT_ID, DOCUMENT_ID, ARCHIVE_ID, 17);
     const bodyAad = archiveBodyAad(1, 1, ACCOUNT_ID, DOCUMENT_ID, ARCHIVE_ID, 17);
-    expect(hex(metaAad)).not.toBe(hex(bodyAad));
-    expect(hex(metaAad)).toContain("7478742f76312f617263686976652d6d657461"); // "txt/v1/archive-meta"
-    expect(hex(bodyAad)).toContain("7478742f76312f617263686976652d626f6479"); // "txt/v1/archive-body"
+    expect(hex(metaAad)).toBe(
+      "000000137478742f76312f617263686976652d6d657461" +
+        "000000080000000000000001" +
+        "000000080000000000000001" +
+        "000000108cf3a2b1000040008000000000000001" +
+        "000000108cf3a2b1000040008000000000000002" +
+        "000000108cf3a2b1000040008000000000000010" +
+        "000000080000000000000011",
+    );
+    expect(hex(bodyAad)).toBe(
+      "000000137478742f76312f617263686976652d626f6479" +
+        "000000080000000000000001" +
+        "000000080000000000000001" +
+        "000000108cf3a2b1000040008000000000000001" +
+        "000000108cf3a2b1000040008000000000000002" +
+        "000000108cf3a2b1000040008000000000000010" +
+        "000000080000000000000011",
+    );
   });
 
   it("rejects any AAD field tampering on meta and body ciphertexts", async () => {
@@ -162,7 +179,7 @@ describe("archive metadata & helpers", () => {
     expect(validateArchiveMeta(JSON.parse(serializeArchiveMeta(meta)))).toEqual([]);
   });
 
-  it("extracts plain text cleanly for single and multi-block documents", () => {
+  it("extracts plain text cleanly with spec §8 media placeholders and no internal keys", () => {
     const single: DocumentModel = {
       schemaVersion: 1,
       blocks: [{ id: "00000000-0000-4000-8000-000000000001", type: "text", text: "a\n\nb\n" }],
@@ -170,16 +187,42 @@ describe("archive metadata & helpers", () => {
     };
     expect(extractPlainText(single)).toBe("a\n\nb\n");
 
+    const mediaId = "00000000-0000-4000-8000-000000000099";
     const withMedia: DocumentModel = {
       schemaVersion: 1,
       blocks: [
         { id: "00000000-0000-4000-8000-000000000001", type: "text", text: "before" },
-        { id: "00000000-0000-4000-8000-000000000002", type: "media", mediaId: "00000000-0000-4000-8000-000000000099" },
+        { id: "00000000-0000-4000-8000-000000000002", type: "media", mediaId },
         { id: "00000000-0000-4000-8000-000000000003", type: "text", text: "after" },
       ],
-      media: {},
+      media: {
+        [mediaId]: {
+          kind: "image",
+          name: "photo.png",
+          mime: "image/png",
+          plainBytes: 123,
+          cryptoFormat: 1,
+          chunkBytes: 1_048_576,
+          chunkCount: 1,
+          noncePrefix: "AAAAAAAAAAA",
+          fileKey: "SECRET_FILE_KEY_NEVER_COPIED_00000000000000",
+        },
+      },
     };
-    expect(extractPlainText(withMedia)).toBe("before\nafter");
+    const copied = extractPlainText(withMedia);
+    expect(copied).toBe("before\n[画像: photo.png]\nafter");
+    expect(copied).not.toContain("SECRET_FILE_KEY");
+
+    const mediaOnly: DocumentModel = {
+      schemaVersion: 1,
+      blocks: [
+        { id: "00000000-0000-4000-8000-000000000001", type: "text", text: "" },
+        { id: "00000000-0000-4000-8000-000000000002", type: "media", mediaId },
+        { id: "00000000-0000-4000-8000-000000000003", type: "text", text: "" },
+      ],
+      media: withMedia.media,
+    };
+    expect(extractPlainText(mediaOnly)).toBe("[画像: photo.png]");
   });
 
   it("rejects malformed archive metadata and exposes consistent limits", () => {

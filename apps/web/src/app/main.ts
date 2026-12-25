@@ -1384,6 +1384,7 @@ if (serviceWorkerBridge) navigator.serviceWorker.addEventListener("controllercha
  */
 function releaseSession(): void {
   closeArchivesOverlay({ restoreFocus: false });
+  cachedArchiveCount = null;
   serviceWorkerBridge?.reset();
   mediaReady = Promise.resolve(false);
   for (const entry of state.attaching.values()) entry.controller.abort();
@@ -1759,6 +1760,8 @@ async function manageSecurity(): Promise<void> {
 let archiveReadOnlyView: { destroy(): void } | null = null;
 let archiveViewMode: "closed" | "list" | "detail" = "closed";
 let archiveViewToken = 0;
+let cachedArchiveCount: number | null = null;
+let archivingInFlight = false;
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -1813,6 +1816,7 @@ function closeArchivesOverlay(options: { restoreFocus?: boolean } = {}): void {
 }
 
 async function archiveAndResetFlow(): Promise<void> {
+  if (archivingInFlight) return;
   if (!state.unlocked || !state.bridge || !state.editor || !state.sync) return;
   if (state.attaching.size > 0) {
     toast(t("添付のアップロード中は実行できません"));
@@ -1839,6 +1843,7 @@ async function archiveAndResetFlow(): Promise<void> {
   if (confirmed !== "confirm") return;
 
   const generation = state.sessionGeneration;
+  if (archivingInFlight) return;
   if (!state.unlocked || !state.bridge || !state.editor || !state.sync) return;
   if (state.attaching.size > 0) {
     toast(t("添付のアップロード中は実行できません"));
@@ -1854,6 +1859,8 @@ async function archiveAndResetFlow(): Promise<void> {
   const keyVersion = state.unlocked.keyVersion;
   let resetEmptyDoc: DocumentModel | null = null;
 
+  archivingInFlight = true;
+  elements.app.inert = true;
   try {
     setSyncState("saving");
     const outcome = await sync.archiveAndReset(async ({ etag, revision, document: snapshot }) => {
@@ -1930,12 +1937,15 @@ async function archiveAndResetFlow(): Promise<void> {
         etag: response.document.etag,
         syncEpoch: response.document.syncEpoch,
         revision: response.document.revision,
+        mutationId: response.document.mutationId,
+        expectedMutationId: nextMutationId,
         emptyDocument: emptyDoc,
       };
     });
 
     if (generation !== state.sessionGeneration || !state.unlocked || !state.editor) return;
     if (outcome === "ok" && resetEmptyDoc) {
+      cachedArchiveCount = (cachedArchiveCount ?? 0) + 1;
       clearStreamSourcesIn(elements.editorHost);
       for (const url of state.objectUrls.values()) URL.revokeObjectURL(url);
       state.objectUrls.clear();
@@ -1946,6 +1956,10 @@ async function archiveAndResetFlow(): Promise<void> {
       setSyncState("saved");
       toast(t("保管して新しい白紙にしました。"));
       state.editor.focus();
+    } else if (outcome === "superseded" || outcome === "edited-during-archive") {
+      cachedArchiveCount = (cachedArchiveCount ?? 0) + 1;
+      setSyncState("saved");
+      toast(t("保管して新しい白紙にしました。"));
     } else if (outcome === "conflict") {
       // resolvePrecondition already opened the conflict dialog.
       return;
@@ -1954,6 +1968,9 @@ async function archiveAndResetFlow(): Promise<void> {
     if (generation !== state.sessionGeneration) return;
     setSyncState("idle");
     toast(t("保管できませんでした: {message}", { message: (error as Error).message }));
+  } finally {
+    archivingInFlight = false;
+    if (archiveViewMode === "closed") elements.app.inert = false;
   }
 }
 
@@ -1983,6 +2000,7 @@ async function openArchivesOverlay(prefetched?: ArchiveListResponse | null): Pro
     return;
   }
   if (generation !== state.sessionGeneration || token !== archiveViewToken || !state.bridge) return;
+  cachedArchiveCount = list.archives.length;
 
   const bridge = state.bridge;
   const decoded = await Promise.all(
@@ -2160,6 +2178,7 @@ async function openArchiveDetail(summary: ArchiveSummary, meta: ArchiveMeta | nu
 }
 
 async function deleteArchiveFromDetail(archiveId: string): Promise<void> {
+  const generation = state.sessionGeneration;
   const confirmed = await showDialog({
     title: t("このバックアップを削除しますか"),
     body: t("削除すると元に戻せません。このバックアップだけで使われている添付も削除対象になります。"),
@@ -2168,12 +2187,15 @@ async function deleteArchiveFromDetail(archiveId: string): Promise<void> {
       { label: t("やめる"), value: "cancel", primary: false },
     ],
   });
-  if (confirmed !== "confirm" || !state.unlocked) return;
+  if (confirmed !== "confirm" || generation !== state.sessionGeneration || !state.unlocked) return;
   try {
     await api.deleteArchive(archiveId);
+    if (generation !== state.sessionGeneration || !state.unlocked) return;
+    if (cachedArchiveCount !== null && cachedArchiveCount > 0) cachedArchiveCount -= 1;
     toast(t("バックアップを削除しました。"));
     await openArchivesOverlay();
   } catch (error) {
+    if (generation !== state.sessionGeneration) return;
     toast((error as Error).message);
   }
 }
@@ -2216,16 +2238,14 @@ async function prepareOnce<T>(action: string, work: () => Promise<T>): Promise<{
 async function showMoreMenu(): Promise<void> {
   const generation = state.sessionGeneration;
   const accountId = state.unlocked?.accountId;
+  // Never block opening the menu (including Lock / End session) on network I/O.
   const prepared = await prepareOnce("menu", async () =>
-    Promise.all([
-      accountId ? loadKeptVaultKey(accountId).catch(() => null) : null,
-      api.archives().catch(() => null),
-    ]),
+    (accountId ? loadKeptVaultKey(accountId).catch(() => null) : null),
   );
   if (!prepared) return;
   // Locked in the meantime: the menu belonged to that session.
   if (generation !== state.sessionGeneration) return;
-  const [kept, archiveList] = prepared.value;
+  const kept = prepared.value;
   const currentDoc = pruneUnreferencedMedia(
     state.editor?.toDocumentModel(state.document.media) ?? state.document,
   );
@@ -2235,11 +2255,30 @@ async function showMoreMenu(): Promise<void> {
       : isEmptyDocumentModel(currentDoc)
         ? t("空のシートは保管できません")
         : undefined;
-  const archiveCount = archiveList?.archives.length ?? 0;
-  const pastBackupsLabel =
-    archiveCount > 0
-      ? t("過去のバックアップ（{count}件）", { count: String(archiveCount) })
+  const formatPastBackupsLabel = (count: number): string =>
+    count > 0
+      ? t("過去のバックアップ（{count}件）", { count: String(count) })
       : t("過去のバックアップ");
+  const initialCount = cachedArchiveCount ?? 0;
+
+  let prefetchedArchives: ArchiveListResponse | null = null;
+  let menuOpen = true;
+  if (typeof api.archives === "function") {
+    void api
+      .archives()
+      .then((list) => {
+        if (generation !== state.sessionGeneration) return;
+        prefetchedArchives = list;
+        cachedArchiveCount = list.archives.length;
+        if (!menuOpen) return;
+        const button = elements.dialogActions.querySelector<HTMLButtonElement>(
+          'button[data-value="past-backups"]',
+        );
+        const labelNode = button?.querySelector(".menu-item-text > span");
+        if (labelNode) labelNode.textContent = formatPastBackupsLabel(list.archives.length);
+      })
+      .catch(() => undefined);
+  }
 
   const keepLabel = kept ? t("この端末の保持を解除") : t("この端末に保持（30日）");
   const decision = await showDialog({
@@ -2256,7 +2295,7 @@ async function showMoreMenu(): Promise<void> {
         disabled: archiveDisabledReason !== undefined,
         hint: archiveDisabledReason,
       },
-      { label: pastBackupsLabel, value: "past-backups", icon: "history" },
+      { label: formatPastBackupsLabel(initialCount), value: "past-backups", icon: "history" },
       { label: keepLabel, value: kept ? "forget-device" : "keep-device", icon: "device" },
       { label: t("今すぐロック"), value: "lock-now", icon: "lock" },
       { label: t("パスキーを追加"), value: "add-passkey", icon: "key" },
@@ -2272,13 +2311,14 @@ async function showMoreMenu(): Promise<void> {
       { label: t("アカウントを削除"), value: "delete-account", icon: "trash", tone: "danger" },
     ],
   });
+  menuOpen = false;
   if (!state.unlocked) return;
   switch (decision) {
     case "archive-reset":
       await archiveAndResetFlow();
       break;
     case "past-backups":
-      await openArchivesOverlay(archiveList);
+      await openArchivesOverlay(prefetchedArchives);
       break;
     case "help":
       await runIntro("replay", { behind: [elements.app] });

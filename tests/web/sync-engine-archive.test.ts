@@ -217,6 +217,8 @@ describe("SyncEngine archive-reset & sync_epoch handling", () => {
         etag: `W/${etag(2, 4)}`,
         syncEpoch: 2,
         revision: 4,
+        mutationId: "m4",
+        expectedMutationId: "m4",
         emptyDocument: empty,
       };
     });
@@ -236,6 +238,84 @@ describe("SyncEngine archive-reset & sync_epoch handling", () => {
     await vi.advanceTimersByTimeAsync(500);
     expect(putSpy).toHaveBeenCalledTimes(1);
     expect(putSpy.mock.calls[0]?.[1]).toBe(etag(2, 4));
+    h.engine.stop();
+  });
+
+  it("preserves local edits made while archiveAndReset is in flight instead of wiping them", async () => {
+    const h = makeHarness({ epoch: 1, revision: 3, text: "archived text" });
+    const empty = docOf("");
+    const putSpy = vi.spyOn(api, "putDocument").mockResolvedValueOnce({
+      etag: etag(2, 5),
+      revision: 5,
+      mutationId: "m5",
+      updatedAt: 2,
+    });
+
+    const outcome = await h.engine.archiveAndReset(async () => {
+      // Simulate an edit arriving while the archive request is in flight.
+      h.type("typed while archiving");
+      return {
+        etag: etag(2, 4),
+        syncEpoch: 2,
+        revision: 4,
+        mutationId: "m4",
+        expectedMutationId: "m4",
+        emptyDocument: empty,
+      };
+    });
+
+    expect(outcome).toBe("edited-during-archive");
+    expect(draftStore.cleared).toBe(0);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(putSpy).toHaveBeenCalledTimes(1);
+    expect(putSpy.mock.calls[0]?.[1]).toBe(etag(2, 4));
+    h.engine.stop();
+  });
+
+  it("does not rewind base or blank editor when a concurrent poll already applied a newer revision", async () => {
+    const h = makeHarness({ epoch: 1, revision: 3, text: "old" });
+    const empty = docOf("");
+    vi.spyOn(api, "document").mockResolvedValueOnce(serverCopy(2, 5, "from tab B"));
+
+    const outcome = await h.engine.archiveAndReset(async () => {
+      // Poll lands and applies r5 from Tab B before our r4 response returns.
+      h.focus();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      return {
+        etag: etag(2, 4),
+        syncEpoch: 2,
+        revision: 4,
+        mutationId: "m4",
+        expectedMutationId: "m4",
+        emptyDocument: empty,
+      };
+    });
+
+    expect(outcome).toBe("superseded");
+    expect(h.editor.text).toBe("from tab B");
+    expect(h.revisions.current()).toBe(5);
+    h.engine.stop();
+  });
+
+  it("refreshes unconditionally instead of pairing emptyDocument with a later mutation's ETag on replay", async () => {
+    const h = makeHarness({ epoch: 1, revision: 3, text: "old" });
+    const empty = docOf("");
+    const docSpy = vi.spyOn(api, "document").mockResolvedValueOnce(serverCopy(2, 5, "tab B edit"));
+
+    const outcome = await h.engine.archiveAndReset(async () => ({
+      etag: etag(2, 5),
+      syncEpoch: 2,
+      revision: 5,
+      mutationId: "m5-from-tab-b",
+      expectedMutationId: "m4-mine",
+      emptyDocument: empty,
+    }));
+
+    expect(outcome).toBe("superseded");
+    expect(docSpy).toHaveBeenCalledTimes(1);
+    expect(h.editor.text).toBe("tab B edit");
     h.engine.stop();
   });
 });

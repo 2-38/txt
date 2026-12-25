@@ -68,6 +68,7 @@ class FakeElement {
   append(...nodes: FakeElement[]): void { this.children.push(...nodes); }
   focusCalls = 0;
   focus(): void { this.focusCalls += 1; }
+  querySelector(): FakeElement | null { return null; }
   setAttribute(): void { /* not needed here */ }
   addEventListener(name: string, handler: () => void): void {
     this.listeners.set(name, (this.listeners.get(name) ?? new Set()).add(handler));
@@ -157,6 +158,7 @@ function harness(Queue: typeof SerialQueue = SerialQueue) {
   const dialogs = new Function(
     "elements", "SerialQueue", "document", "window", "buttonClass", "menuItem", "t", "serializeDocument",
     "pruneUnreferencedMedia", "isEmptyDocumentModel", "extractPlainText", "archiveAndResetFlow", "openArchivesOverlay",
+    "cachedArchiveCount",
     "DIALOG_INPUT_GUARD_MS", "performance", "state", "api", "toast", "localeTag", "performStepUp",
     "loadKeptVaultKey", "rotateRecoveryKey", "clearAccountDrafts", "forgetKeptVaultKey", "serviceWorkerBridge",
     "mediaReady", "setToolButton", "downloadText", "RECOVERY_HELP", "navigator", "lockVaultForget",
@@ -170,6 +172,7 @@ function harness(Queue: typeof SerialQueue = SerialQueue) {
     },
     () => "button", () => new FakeElement(), (text: string) => text, (value: unknown) => JSON.stringify(value),
     (doc: unknown) => doc, () => true, () => "", async () => undefined, async () => undefined,
+    null,
     GUARD_MS, performance, app.state, app.api, (message: string) => { app.toasts.push(message); }, () => "ja-JP", async () => undefined,
     app.loadKeptVaultKey, app.rotateRecoveryKey, app.clearAccountDrafts, app.forgetKeptVaultKey, null,
     Promise.resolve(true), () => undefined, () => undefined, "help", {}, () => lock(),

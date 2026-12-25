@@ -27,6 +27,7 @@ import { history, redo, undo } from "prosemirror-history";
 
 import { newId, SCHEMA_VERSION } from "../../../../packages/protocol/src/document.ts";
 import type { Block, DocumentModel, MediaInfo } from "../../../../packages/protocol/src/document.ts";
+import { formatMediaPlaceholder } from "../../../../packages/protocol/src/archive.ts";
 import { insertMediaAtCaret, insertMediaBlock } from "./document-blocks.ts";
 import { t } from "./i18n.ts";
 
@@ -578,6 +579,22 @@ export function createReadOnlyView(
   return new EditorView(host, {
     state,
     editable: () => false,
+    clipboardTextSerializer: (slice) => {
+      if (slice.content.childCount === 1 && slice.content.firstChild?.type.name === "paragraph") {
+        return slice.content.firstChild.textContent;
+      }
+      const parts: string[] = [];
+      slice.content.forEach((node) => {
+        if (node.type.name === MEDIA_NODE) {
+          const mediaId = node.attrs.mediaId as string;
+          const kind = node.attrs.kind as string | undefined;
+          parts.push(formatMediaPlaceholder(options.getMediaInfo(mediaId), kind));
+        } else if (node.textContent.length > 0) {
+          parts.push(node.textContent);
+        }
+      });
+      return parts.join("\n");
+    },
     attributes: {
       spellcheck: "false",
       translate: "no",

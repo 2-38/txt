@@ -79,6 +79,18 @@ routes.get("/archives", async (c) => {
   return c.json(result);
 });
 
+function matchesIfNoneMatch(header: string, etag: string): boolean {
+  const trimmed = header.trim();
+  if (trimmed === "*") return true;
+  for (const part of trimmed.split(",")) {
+    const token = part.trim();
+    if (token === "*" || (token.length > 0 && normalizeEtag(token) === etag)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 routes.get("/archives/:id", async (c) => {
   const auth = await requireAuth(c);
   if (auth.scope !== "active") {
@@ -92,7 +104,7 @@ routes.get("/archives/:id", async (c) => {
     const exists = await archiveExistsForAccount(c.env, auth.accountId, archiveId);
     if (!exists) throw notFound("archive not found");
     const etag = archiveEtagFor(archiveId);
-    if (normalizeEtag(ifNoneMatch) === etag) {
+    if (matchesIfNoneMatch(ifNoneMatch, etag)) {
       c.header("etag", etag);
       c.header("cache-control", "private, no-store");
       return c.body(null, 304);
