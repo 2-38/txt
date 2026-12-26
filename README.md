@@ -127,7 +127,7 @@ Not yet done — stated plainly:
 
 ## 📄 License
 
-Undecided (personal project).
+[MIT](LICENSE)
 
 ## Feedback & Feature Requests
 

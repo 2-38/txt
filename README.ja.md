@@ -132,7 +132,7 @@ bash scripts/smoke-prod.sh
 
 ## 📄 ライセンス
 
-未定（個人プロジェクト）。
+[MIT](LICENSE)
 
 ## Feedback / 要望・不具合報告
 
