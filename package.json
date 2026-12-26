@@ -4,6 +4,7 @@
   "version": "0.1.0",
   "type": "module",
   "description": "txt.2-38.com - a single E2EE text sheet with passkeys",
+  "license": "MIT",
   "workspaces": [
     "packages/*",
     "apps/*"
