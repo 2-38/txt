@@ -2400,8 +2400,10 @@ async function switchSheet(target: string | undefined | DocumentModel): Promise<
     releaseSession();
     elements.app.inert = true;
     await startSession(vault, false, { sheetId, first });
-  } catch {
-    toast(t("シートを開けませんでした。"));
+  } catch (error) {
+    toast(error instanceof ApiRequestError && error.code === "SHEET_LIMIT"
+      ? t("追加シートが上限に達しています。非表示のシートも上限に含まれます。")
+      : t("シートを開けませんでした。"));
   } finally {
     state.switchingSheet = false;
     elements.app.inert = false;
@@ -2438,12 +2440,18 @@ async function showSheets(organizing = false): Promise<void> {
           label: heading, value: `sheet-open:${id}`, hint: id === state.sheetId ? t("編集中") : undefined,
         })),
         { label: t("白紙のシートを追加"), value: "create", disabled: rows.length >= limit,
-          hint: rows.length >= limit ? t("追加シートが上限に達しています。") : undefined, separatorBefore: true },
+          hint: rows.length >= limit ? t("追加シートが上限に達しています。非表示のシートも上限に含まれます。") : undefined, separatorBefore: true },
         ...(rows.length > 0 ? [{ label: t("シートを整理"), value: "organize" }] : []),
       ];
     const decision = await showDialog({
       title: organizing ? t("シートを整理") : t("シート"),
-      body: organizing ? t("非表示にしたシートは、ここから再表示できます。") : "",
+      body: organizing
+        ? t("非表示にしたシートは、ここから再表示できます。")
+        : t("追加 {count} / {limit} 枚 · 非表示 {hidden} 枚", {
+          count: String(rows.length),
+          limit: String(limit),
+          hidden: String(rows.filter(({ hidden }) => hidden).length),
+        }),
       actions,
       variant: "menu",
     });

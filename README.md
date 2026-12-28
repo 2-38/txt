@@ -23,7 +23,7 @@ The implementation standard is [`spec.md`](./spec.md) (spec version 1.5, Web-onl
 
 ## ✨ Features
 
-- 📄 **Main and extra sheets** — saved and synced automatically, with no titles or folders to manage. Use **More → Sheets** to add, switch, or hide sheets
+- 📄 **Main and extra sheets** — saved and synced automatically, with no titles or folders to manage. Use **More → Sheets** to add, switch, or hide sheets. The eight-sheet limit includes hidden sheets, which you can show again from **Organize sheets**
 - 🔑 **Passkey only** — no email address, phone number, or password; sign in with a discoverable passkey (fingerprint, face, or device unlock)
 - 🔐 **End-to-end encrypted** — a passkey PRF output derives a key-encryption key that wraps a random VaultKey; the server never receives plaintext, file names, MIME types, PRF output, or keys
 - 🖼️ **Encrypted attachments** — photos, videos, and audio are encrypted per-file in chunks and streamed back with Range support

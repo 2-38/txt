@@ -196,11 +196,16 @@ routes.post("/sheets/:id", async (c) => {
     update.nonce, update.ciphertext, payloadHash, nowMs(), MAX_SHEETS).run();
   if (result.meta.changes === 1) return c.json({ id }, 201);
 
-  const existing = await loadDocument(c.env, accountId, id);
+  const existing = await c.env.DB.prepare(
+    "SELECT revision, last_payload_hash32 FROM sheets WHERE id = ?1 AND account_id = ?2",
+  ).bind(id, accountId).first<{ revision: number; last_payload_hash32: ArrayBuffer }>();
   if (existing?.revision === 0 &&
       encodeBase64Url(existing.last_payload_hash32) === encodeBase64Url(payloadHash)) {
     return c.json({ id });
   }
+  const count = await c.env.DB.prepare("SELECT COUNT(*) AS total FROM sheets WHERE account_id = ?1")
+    .bind(accountId).first<{ total: number }>();
+  if ((count?.total ?? 0) >= MAX_SHEETS) throw conflict("sheet limit reached", "SHEET_LIMIT");
   throw conflict("sheet could not be created");
 });
 

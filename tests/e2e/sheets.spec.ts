@@ -156,19 +156,41 @@ test("CLI text imports through the owner, and separate share sessions respect vi
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await register(page);
+  const mainRoute = "**/api/v1/document";
+  await page.route(mainRoute, async (request) => {
+    if (request.request().method() === "PUT") await request.abort("internetdisconnected");
+    else await request.continue();
+  });
   await editor(page).fill("所有者だけのメイン");
-  await expect(page.locator("#sync-status")).toHaveText("同期済み");
-  const link = execFileSync(process.execPath, ["scripts/sheet-link.mjs"], {
+  await expect(page.locator("#sync-status")).toHaveText("端末に保存済み・未同期");
+  await expect.poll(() => page.evaluate(() => new Promise<number>((resolve, reject) => {
+    const open = indexedDB.open("txt-drafts");
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result;
+      const tx = db.transaction("drafts");
+      const count = tx.objectStore("drafts").count();
+      tx.oncomplete = () => { db.close(); resolve(count.result); };
+      tx.onabort = () => { db.close(); reject(tx.error); };
+    };
+  }))).toBe(1);
+  const importLink = (input: string) => execFileSync(process.execPath, ["scripts/sheet-link.mjs"], {
     env: { ...process.env, TXT_SHEET_ORIGIN: BASE },
-    input: "遠足の持ち物\n水筒、帽子、地図",
+    input,
     encoding: "utf-8",
   }).trim();
+  const link = importLink("遠足の持ち物\n水筒、帽子、地図");
+  await page.goto(importLink("取り込まない下見メモ"));
+  await expect(page.locator("#link-text")).toHaveText("取り込まない下見メモ");
   expect(link).not.toContain("持ち物");
   await page.goto(link);
   await expect(page.locator("#link-text")).toContainText("遠足の持ち物");
   await expect(page.locator("#app")).toBeHidden();
   await capture(page, "mobile-cli-preview");
+  await page.unroute(mainRoute);
   await page.locator("#link-import").click();
+  await expect(page.getByText("未同期の入力が残っています")).toBeVisible();
+  await page.getByRole("button", { name: "採用する", exact: true }).click();
   await page.getByRole("button", { name: "取り込む", exact: true }).click();
   await expect(editor(page)).toContainText("遠足の持ち物");
   await attach(page, "trip-map.png");
@@ -256,6 +278,11 @@ test("CLI text imports through the owner, and separate share sessions respect vi
     await page.getByRole("button", { name: "閲覧用リンクを失効" }).click();
     await view.reload();
     await expect(view.getByText("共有シートを開けませんでした。")).toBeVisible();
+    await view.goto(editUrl);
+    await expect(editor(view)).toHaveAttribute("contenteditable", "true");
+    await expect(editor(view)).toContainText("所有者の追記");
+    await page.locator("#sheet-home").click();
+    await expect(editor(page)).toHaveText("所有者だけのメイン");
   } finally {
     await Promise.all([reader.close(), collaborator.close()]);
   }
@@ -282,4 +309,32 @@ test("a failed sheet save keeps work in place and an online retry saves it befor
   await expect(editor(page)).toHaveText("");
   await selectSheet(page, "接続が戻ったら保存するメモ");
   await expect(editor(page)).toHaveText("接続が戻ったら保存するメモ");
+});
+
+test("the limit includes hidden sheets and they can be shown again with their attachments", async ({ page }) => {
+  await register(page);
+  await selectSheet(page, "白紙のシートを追加");
+  await editor(page).fill("整理前の登山メモ");
+  await attach(page, "trail.png");
+  for (let n = 1; n < 8; n++) {
+    await selectSheet(page, "白紙のシートを追加");
+    await expect(editor(page)).toHaveText("");
+  }
+  await openSheets(page);
+  await expect(page.locator("#dialog-body")).toContainText("追加 8 / 8 枚 · 非表示 0 枚");
+  await expect(page.getByRole("button", { name: /白紙のシートを追加/ })).toBeDisabled();
+  await page.getByRole("button", { name: "シートを整理" }).click();
+  await page.getByRole("button", { name: "非表示 · 整理前の登山メモ" }).click();
+  await expect(page.getByRole("button", { name: "再表示 · 整理前の登山メモ" })).toBeVisible();
+  await page.locator("#dialog-close").click();
+  await openSheets(page);
+  await expect(page.locator("#dialog-body")).toContainText("追加 8 / 8 枚 · 非表示 1 枚");
+  await expect(page.getByRole("button", { name: /白紙のシートを追加/ })).toBeDisabled();
+  await page.getByRole("button", { name: "シートを整理" }).click();
+  await page.getByRole("button", { name: "再表示 · 整理前の登山メモ" }).click();
+  await expect(page.getByRole("button", { name: "非表示 · 整理前の登山メモ" })).toBeVisible();
+  await page.locator("#dialog-close").click();
+  await selectSheet(page, "整理前の登山メモ");
+  await expect(editor(page)).toContainText("整理前の登山メモ");
+  await expect.poll(() => page.getByRole("img", { name: "trail.png" }).evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(1);
 });

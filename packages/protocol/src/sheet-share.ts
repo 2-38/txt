@@ -14,7 +14,7 @@ export async function prepareShareURL(origin: string, root: Uint8Array): Promise
   const id = crypto.randomUUID();
   const secret = new Uint8Array(await crypto.subtle.exportKey("pkcs8", pair.privateKey) as ArrayBuffer);
   try {
-    const url = new URL("/sheet", origin);
+    const url = new URL(`/sheet/${id}`, origin);
     url.hash = `share-v1=${id}.${toBase64Url(root)}.${toBase64Url(secret)}`;
     return { id, url: url.href, publicKey: toBase64Url(new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey) as ArrayBuffer)) };
   } finally {

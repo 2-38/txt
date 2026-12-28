@@ -17,7 +17,7 @@ export async function createSheetLink(origin: string, text: string): Promise<str
   try {
     const imported = await crypto.subtle.importKey("raw", key, "AES-GCM", false, ["encrypt"]);
     const ciphertext = await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce, additionalData: aad }, imported, body);
-    return new URL("/sheet", origin).href + PREFIX
+    return new URL(`/sheet/${crypto.randomUUID()}`, origin).href + PREFIX
       + [key, nonce, new Uint8Array(ciphertext)].map(toBase64Url).join(".");
   } finally {
     key.fill(0);

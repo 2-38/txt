@@ -204,6 +204,7 @@ export class SyncEngine {
     this.drafts = new DraftScheduler({
       delayMs: DRAFT_WINDOW_MS,
       capture: () => this.captureDraft(),
+      onDurable: (durable) => this.protectPendingDraft(!durable),
       // Dropped once the server holds the same content: keeping it would make
       // every reload ask "未確定の入力が残っています" for saved text (§10.6).
       clear: () => clearDraft({ accountId: this.accountId, documentId: this.draftDocumentId }),
@@ -228,6 +229,7 @@ export class SyncEngine {
     this.clearTimers();
     // Call persistDraftNow() first when the pending draft must be kept.
     this.drafts.cancel();
+    this.protectPendingDraft(false);
     document.removeEventListener("visibilitychange", this.onVisibility);
     window.removeEventListener("focus", this.onFocus);
     window.removeEventListener("online", this.onFocus);
@@ -1016,6 +1018,21 @@ export class SyncEngine {
   private onOffline = (): void => {
     // With nothing unsaved there is nothing "not synced yet" to announce.
     if (this.dirty) this.callbacks.onState("offline");
+  };
+
+  // Protect the small window between typing and IndexedDB committing the
+  // encrypted draft. A browser navigation (including opening an import link
+  // in this tab) can otherwise cancel the write when it tears down the page.
+  private protectPendingDraft(pending: boolean): void {
+    if (pending && !this.stopped) window.addEventListener("beforeunload", this.onBeforeUnload);
+    else window.removeEventListener("beforeunload", this.onBeforeUnload);
+  }
+
+  private onBeforeUnload = (event: BeforeUnloadEvent): void => {
+    if (!this.dirty) return;
+    event.preventDefault();
+    event.returnValue = "";
+    void this.drafts.flush();
   };
 
   private onPageHide = (): void => {

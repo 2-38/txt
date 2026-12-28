@@ -9,7 +9,7 @@ it("round trips a maximum-size Unicode import and authenticates its ciphertext",
   const text = "あ".repeat(1365) + "\n";
   expect(new TextEncoder().encode(text)).toHaveLength(MAX_LINK_TEXT_BYTES);
   const url = new URL(await createSheetLink("https://txt.2-38.com", text));
-  expect(url.pathname + url.search).toBe("/sheet");
+  expect(url.pathname + url.search).toMatch(/^\/sheet\/[a-f0-9-]{36}$/);
   expect(url.hash).not.toContain("あ");
   expect(await openSheetLink(url.hash)).toBe(text);
   const separator = url.hash.lastIndexOf(".") + 1;

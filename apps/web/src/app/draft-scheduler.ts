@@ -20,6 +20,7 @@ export class DraftScheduler {
   private readonly delayMs: number;
   private readonly capture: () => Job;
   private readonly clearDraft: Job;
+  private readonly onDurable?: (durable: boolean) => void;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private dirty = false;
   private pending: Job | null = null;
@@ -32,15 +33,18 @@ export class DraftScheduler {
     capture: () => Job;
     /** Deletes the stored draft. */
     clear: Job;
+    onDurable?: (durable: boolean) => void;
   }) {
     this.delayMs = options.delayMs;
     this.capture = options.capture;
     this.clearDraft = options.clear;
+    this.onDurable = options.onDurable;
   }
 
   /** A committed change happened; persist it within one window. */
   noteChange(): void {
     this.dirty = true;
+    this.onDurable?.(false);
     if (this.timer !== null) return;
     this.timer = setTimeout(() => {
       this.timer = null;
@@ -89,6 +93,7 @@ export class DraftScheduler {
     // its cleanup can never run before the assignment and leave a finished
     // promise behind for later callers to wait on.
     const run = Promise.resolve().then(async () => {
+      let stored = false;
       try {
         while (this.pending) {
           const job = this.pending;
@@ -97,12 +102,14 @@ export class DraftScheduler {
           // ones after it.
           try {
             await job();
+            stored = true;
           } catch {
-            continue;
+            stored = false;
           }
         }
       } finally {
         this.draining = null;
+        if (stored && !this.dirty) this.onDurable?.(true);
       }
     });
     this.draining = run;
