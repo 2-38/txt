@@ -35,6 +35,7 @@ import type {
   DocumentResponse,
   SessionSummary,
 } from "./api.ts";
+import { hangCloth, liftCloth } from "./cloth.ts";
 import { CryptoBridge } from "./crypto-bridge.ts";
 import { debugHookAllowed } from "./debug-hook.ts";
 import { clearAccountDrafts, clearDraft, loadDraft, tabId } from "./drafts.ts";
@@ -46,6 +47,7 @@ import {
 } from "./device-keep.ts";
 import { showCoachMarks } from "./coach.ts";
 import type { Editor } from "./editor.ts";
+import { errorText } from "./errors.ts";
 import { icon } from "./icons.ts";
 import type { IconName } from "./icons.ts";
 import { BLOB_FALLBACK_MAX_BYTES, classify, fetchDecrypted, uploadFile } from "./media.ts";
@@ -55,7 +57,7 @@ import { runIntro } from "./onboarding.ts";
 import { shareApp } from "./share.ts";
 import { SerialQueue } from "./serial-queue.ts";
 import { SyncEngine, normalizedEqual } from "./sync.ts";
-import { RevisionGuard, RollbackError } from "./revision-guard.ts";
+import { forgetMark, hasOpenedSheet, RevisionGuard, RollbackError } from "./revision-guard.ts";
 import { ServiceWorkerBridge } from "./service-worker-bridge.ts";
 import { trustedScriptUrl } from "./trusted-types.ts";
 import type { SyncState } from "./sync.ts";
@@ -197,7 +199,7 @@ const serviceWorkerBridge = "serviceWorker" in navigator
 /* Gate rendering (spec §4.6)                                          */
 /* ------------------------------------------------------------------ */
 
-/** Visual weight of a button: primary by default (§4.2 活字). */
+/** Visual weight of a button: primary by default (§4.2). */
 interface ButtonTone {
   primary?: boolean;
   /** `ghost` for a quiet alternative, `danger` for an irreversible action. */
@@ -220,11 +222,13 @@ function showGate(options: {
   error?: boolean;
   showRecovery?: boolean;
 }): void {
-  // The gate may still be fading out from the last unlock: bring it back.
-  cancelExit(elements.gate);
-  elements.gate.inert = false;
-  elements.gate.hidden = false;
+  const booting = elements.gate.classList.contains("is-booting") && !elements.gate.hidden;
+  hangCloth(elements.gate, elements.gate.hidden && !(elements.app.hidden && elements.linkPreview.hidden));
+  elements.gate.classList.remove("is-booting", "is-waiting");
+  elements.gateActions.inert = false;
+  elements.gateDetails.inert = false;
   elements.app.hidden = true;
+  closeLinkPreview();
   elements.gateTitle.textContent = options.title ?? t("メールアドレスなしで、1枚のテキストを。");
   elements.gateBody.textContent =
     options.body ??
@@ -244,11 +248,35 @@ function showGate(options: {
   elements.gateFootnote.textContent = options.footnote ?? "";
   elements.gateFootnote.dataset.state = options.error ? "error" : "idle";
   elements.gateDetails.hidden = !options.showRecovery;
+  // What had the focus is gone: go on from the new words, not from the top of
+  // the page. A first load leaves the focus where the browser starts.
+  if (!booting && !elements.gate.contains(document.activeElement)) {
+    elements.gateTitle.focus({ preventScroll: true });
+  }
 }
 
 /**
- * Shows the editor. The editor appears at once *underneath* the gate, which
- * then fades out on top of it: the editing surface is never animated (§4.2).
+ * Something is under way that ends with the page or with another gate. The
+ * words stay where they are and only the status line speaks, so nothing on the
+ * cloth jumps under the passkey dialog of the system.
+ */
+function waitAtGate(message: string): void {
+  elements.gate.classList.add("is-waiting");
+  elements.gateActions.inert = true;
+  elements.gateDetails.inert = true;
+  elements.gateFootnote.textContent = message;
+  elements.gateFootnote.dataset.state = "idle";
+}
+
+/** The note of an import link: out of sight once there is something to show in its place. */
+function closeLinkPreview(): void {
+  elements.linkPreview.hidden = true;
+  elements.linkText.textContent = "";
+}
+
+/**
+ * Shows the editor. The editor appears at once *underneath* the gate, whose
+ * cloth then lifts away on top of it: the editing surface is never animated (§4.2).
  */
 function showApp(): void {
   elements.recoveryInput.value = "";
@@ -259,13 +287,10 @@ function showApp(): void {
   elements.attachButton.hidden = !!guest;
   elements.moreButton.hidden = !!guest;
   updateSheetControl();
-  elements.editorHost.setAttribute("aria-readonly", String(guest?.mode === "read"));
-  elements.editorHost.setAttribute("aria-label", state.sheetId === undefined ? t("テキスト") : t("追加シート"));
+  state.editor?.describe(state.sheetId === undefined ? t("テキスト") : t("追加シート"), guest?.mode === "read");
   updateEmptyHint();
-  if (!elements.gate.hidden) {
-    elements.gate.inert = true;
-    void playExit(elements.gate, "is-leaving");
-  }
+  closeLinkPreview();
+  liftCloth(elements.gate);
 }
 
 /* ------------------------------------------------------------------ */
@@ -528,8 +553,7 @@ async function askConflict(details: {
     const localLabel = window.document.createElement("p");
     localLabel.textContent = t("この端末の内容");
     const localPreview = window.document.createElement("pre");
-    const plain = extractPlainText(details.local);
-    localPreview.textContent = plain.length > 0 ? plain : serializeDocument(details.local);
+    localPreview.textContent = extractPlainText(details.local) || t("（本文なし）");
     body.append(localLabel, localPreview);
     for (;;) {
       const decision = await showDialog({
@@ -544,9 +568,9 @@ async function askConflict(details: {
     }
   }
   const localPreview = window.document.createElement("pre");
-  localPreview.textContent = serializeDocument(details.local);
+  localPreview.textContent = extractPlainText(details.local) || t("（本文なし）");
   const remotePreview = window.document.createElement("pre");
-  remotePreview.textContent = serializeDocument(details.remote);
+  remotePreview.textContent = extractPlainText(details.remote) || t("（本文なし）");
   const body = window.document.createElement("div");
   const localLabel = window.document.createElement("p");
   localLabel.textContent = t("この端末の内容");
@@ -892,7 +916,7 @@ async function attachFiles(files: File[], position: number): Promise<void> {
       state.attaching.delete(placeholderId);
       renderAttachProgress();
       if ((error as Error).name !== "AbortError") {
-        toast(t("添付に失敗しました: {message}", { message: (error as Error).message }));
+        toast(t("添付に失敗しました: {message}", { message: errorText(error) }));
       }
     }
   }
@@ -947,7 +971,19 @@ function setSyncState(next: SyncState, detail?: string): void {
   // Typing reports the same state on every keystroke; an unchanged live region
   // is left alone so it neither re-announces nor re-lays out.
   const label = detail ?? labels[next];
-  if (elements.syncStatus.textContent !== label) elements.syncStatus.textContent = label;
+  if (elements.syncStatus.textContent !== label || elements.syncStatus.dataset.state !== next) {
+    if (next === "auth-expired" && !state.guest) {
+      // The message is also the way out of it.
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "sync-status-action";
+      button.textContent = label;
+      button.addEventListener("click", () => void signInAgain());
+      elements.syncStatus.replaceChildren(button);
+    } else {
+      elements.syncStatus.textContent = label;
+    }
+  }
   if (elements.syncStatus.dataset.state !== next) elements.syncStatus.dataset.state = next;
   if (next === "saved") {
     window.setTimeout(() => {
@@ -998,16 +1034,14 @@ async function startSession(
 
   try {
     setSyncState("saving", t("読み込み中"));
-    if (!selected) await api.session();
-    if (generation !== state.sessionGeneration) return;
     const bridge = new CryptoBridge(cryptoWorkerUrl());
     startedBridge = bridge;
-    if (window.__txtDebug) window.__txtDebug.step = "session:api-done";
 
     // The document payload carries the real documentId; load it before unlocking
     // the workers so the AAD matches. This must be an unconditional fetch: a
     // 304 from a stale validator would leave us without a payload to decrypt.
-    let first = selected?.first ?? await readDocument(sheetId);
+    // The session is checked beside it: one round trip instead of two.
+    let first = selected?.first ?? (await Promise.all([readDocument(sheetId), api.session()]))[0];
     if (generation !== state.sessionGeneration) { bridge.lock(); return; }
     if (first.data.accountId !== vault.accountId) throw new Error(t("文書を取得できません。"));
     state.documentId = first.data.documentId;
@@ -1094,8 +1128,9 @@ async function startSession(
   state.unlocked = vault;
   state.bridge = bridge;
   state.document = document;
-  await setupServiceWorker(vault);
-  if (generation !== state.sessionGeneration) return;
+  // Streamed media waits for the Service Worker by itself (`mediaReady`);
+  // the text does not (spec §11.6).
+  void setupServiceWorker(vault);
 
   let editor = state.editor;
   if (!editor) {
@@ -1249,6 +1284,7 @@ async function startSession(
     // The question must be answered. Leaving it open (Escape, the Back
     // gesture) is neither choice, and going on to the editor would let the
     // next keystroke overwrite the stored draft with the server copy.
+    elements.gateFootnote.textContent = ""; // nothing is under way at the gate meanwhile
     let decision = "";
     while (decision !== "accept" && decision !== "discard") {
       decision = await showDialog({
@@ -1346,17 +1382,13 @@ async function startSession(
     }
     showGate({
       title: t("開けませんでした"),
-      body: t("{message}。データは変更していません。", { message: (error as Error).message }),
+      body: t("{message}。データは変更していません。", { message: errorText(error).replace(/。$/, "") }),
       actions: [
         ...(sheetId === undefined ? [] : [
           { label: t("復元点から戻す"), onClick: () => void restoreSheet(vault, sheetId) },
           { label: t("メイン"), primary: false, onClick: () => void startSession(vault).catch(reportAuthError) },
         ]),
         { label: t("もう一度試す"), onClick: () => void unlockFlow() },
-        { label: t("復旧キーで開く"), primary: false, onClick: () => {
-          elements.gateDetails.hidden = false;
-          elements.gateDetails.open = true;
-        } },
       ],
       error: true,
       showRecovery: true,
@@ -1475,11 +1507,12 @@ function releaseSession(): void {
   state.editor?.replaceDocument({ schemaVersion: 1, blocks: [{ id: crypto.randomUUID(), type: "text", text: "" }], media: {} });
 }
 
-function lockVault(reason: string): void {
+/** Locks the page; `title` says what happened, the words below it how to go on. */
+function lockVault(title: string): void {
   if (!state.unlocked) return;
   if (state.editor && !state.editor.isSafePoint()) {
     // Never force-commit marked text on lock; retry shortly instead (§9.6).
-    window.setTimeout(() => lockVault(reason), 1500);
+    window.setTimeout(() => lockVault(title), 1500);
     return;
   }
   dismissCoach?.();
@@ -1490,15 +1523,9 @@ function lockVault(reason: string): void {
   void (state.sync?.persistDraftNow() ?? Promise.resolve()).finally(() => lockedKey.fill(0));
   releaseSession();
   showGate({
-    title: t("パスキーで開く"),
-    body: reason,
-    actions: [
-      { label: t("パスキーで開く"), onClick: () => void unlockFlow() },
-      { label: t("復旧キーで開く"), primary: false, onClick: () => {
-        elements.gateDetails.hidden = false;
-        elements.gateDetails.open = true;
-      } },
-    ],
+    title,
+    body: t("暗号化された内容を開くため、パスキーを確認します。"),
+    actions: [{ label: t("パスキーで開く"), onClick: () => void unlockFlow() }],
     showRecovery: true,
   });
 }
@@ -1514,7 +1541,6 @@ function lockVaultForget(): void {
     void forgetKeptVaultKey(accountId).catch(() => undefined);
   }
   lockVault(t("ロックしました。"));
-  toast(t("ロックしました。次回はパスキーが必要です。"));
 }
 
 /* ------------------------------------------------------------------ */
@@ -1522,11 +1548,15 @@ function lockVaultForget(): void {
 /* ------------------------------------------------------------------ */
 
 async function unlockFlow(): Promise<void> {
-  showGate({ body: t("パスキーを確認しています……"), actions: [] });
+  waitAtGate(t("パスキーを確認しています……"));
   try {
-    const session = await api.session();
+    const session = await api.session().catch((error: unknown) => {
+      // Signed out in the meantime: a login is what is needed, not an error.
+      if (error instanceof ApiRequestError && error.status === 401) return null;
+      throw error;
+    });
     let vault: UnlockedVault;
-    if (session.scope === "active" || session.scope === "pending") {
+    if (session?.scope === "active" || session?.scope === "pending") {
       vault = await unlockExisting({ accountId: session.accountId, keyVersion: 1 });
     } else {
       vault = await loginAndUnlock();
@@ -1537,40 +1567,87 @@ async function unlockFlow(): Promise<void> {
   }
 }
 
-async function loginFlow(): Promise<void> {
-  showGate({ body: t("パスキーを確認しています……"), actions: [] });
+/** Signs in and opens the sheet: the main one, or the extra one that was open (`sheetId`). */
+async function loginFlow(sheetId?: string): Promise<void> {
+  waitAtGate(t("パスキーを確認しています……"));
+  const again = (): Promise<void> => loginFlow(sheetId);
+  let sheet: { sheetId: string; first: LoadedDocument } | undefined;
   try {
     // Always a fresh discoverable-credential login, then unlock with the PRF.
     const vault = await loginAndUnlock();
-    await startSession(vault);
+    if (sheetId !== undefined) sheet = await readOwnSheet(sheetId);
+    await startSession(vault, false, sheet);
+    // Back to the text, not to the button that leaves the sheet.
+    if (sheet && state.sheetId === sheetId && state.unlocked === vault) state.editor?.focus();
   } catch (error) {
+    // The sheet was read but cannot be opened: its own gate says so, and leads
+    // to the main sheet and to the restore point.
+    if (sheet) return;
     if (error instanceof WebAuthnError && error.kind === "no-prf") {
       showGate({
         title: t("この環境では、このパスキーで暗号化された内容を開けません。"),
         body: t("別の対応パスキー、または復旧キーを使用してください。"),
         actions: [
-          { label: t("別のパスキーを試す"), onClick: () => void loginFlow() },
-          { label: t("復旧キーで開く"), primary: false, onClick: () => {
-            elements.gateDetails.hidden = false;
-            elements.gateDetails.open = true;
-          } },
+          { label: t("別のパスキーを試す"), onClick: () => void again() },
         ],
         showRecovery: true,
       });
       return;
     }
-    reportAuthError(error);
+    reportAuthError(error, again);
   }
 }
 
+/** The extra sheet that was open, or nothing if whoever signed in has no such sheet (any more). */
+async function readOwnSheet(sheetId: string): Promise<{ sheetId: string; first: LoadedDocument } | undefined> {
+  try {
+    return { sheetId, first: await readDocument(sheetId) };
+  } catch (error) {
+    if (error instanceof ApiRequestError && error.status === 404) return undefined;
+    throw error;
+  }
+}
+
+/**
+ * The session has expired while the page is open: back to the same sheet with
+ * one tap and the passkey. The page is locked first, as any other owner must
+ * not find it open; the unsynced text waits as a draft and is offered again
+ * (spec §4.6 認証期限切れ, §10.5, §10.6).
+ */
+async function signInAgain(): Promise<void> {
+  const { sheetId, sessionGeneration: generation } = state;
+  if (!state.unlocked || state.switchingSheet) return;
+  // A conversion may be open, or begin while the draft is written. The page
+  // could not be locked then (spec §9.6), so nothing is started either.
+  const converting = (): boolean => {
+    if (state.editor?.isSafePoint() ?? true) return false;
+    toast(t("文字入力を確定してからやり直してください。"));
+    return true;
+  };
+  if (converting()) return;
+  const stored = await state.sync?.persistDraftNow() ?? true;
+  if (generation !== state.sessionGeneration || converting()) return;
+  if (!stored) {
+    // The only copy of the text is on this screen: it stays there (spec §6.4).
+    toast(t("操作を完了できませんでした。"));
+    return;
+  }
+  lockVault(t("再ログインが必要です。"));
+  await loginFlow(sheetId);
+}
+
 async function registerFlow(): Promise<void> {
-  showGate({ body: t("パスキーを作成しています……"), actions: [] });
+  waitAtGate(t("パスキーを作成しています……"));
+  let created = false;
   try {
     if (window.__txtDebug) window.__txtDebug.step = "register:start";
     const result = await registerAccount();
+    created = true;
     if (window.__txtDebug) window.__txtDebug.step = "register:bootstrap-done";
     // Recovery key must be saved and confirmed before the account is usable.
+    elements.gateFootnote.textContent = ""; // the passkey is made
     const confirmed = await confirmRecoveryKey(result.recoveryKeyText);
+    waitAtGate(t("読み込み中"));
     if (window.__txtDebug) window.__txtDebug.step = `register:confirmed:${String(confirmed)}`;
     if (!confirmed) {
       toast(t("復旧キーの保存を確認できませんでした。設定から再度表示できます。"));
@@ -1587,7 +1664,8 @@ async function registerFlow(): Promise<void> {
       { side: "end", text: t("ロック・パスキー・復旧キー・使い方") },
     ]);
   } catch (error) {
-    reportAuthError(error);
+    // Without an account there is nothing a passkey could open yet.
+    reportAuthError(error, created ? loginFlow : registerFlow);
   }
 }
 
@@ -1596,25 +1674,26 @@ async function registerFlow(): Promise<void> {
  * the recovery key first, and create the passkey only when asked (§4.6 紹介).
  */
 async function startRegistration(): Promise<void> {
+  const opener = document.activeElement;
   const outcome = await runIntro("register", { behind: [elements.gate] });
   if (outcome === "create") {
     await registerFlow();
     return;
   }
-  elements.gateActions.querySelector<HTMLButtonElement>("button")?.focus();
+  const buttons = [...elements.gateActions.querySelectorAll("button")];
+  (buttons.find((button) => button === opener) ?? buttons[0])?.focus();
 }
 
-function reportAuthError(error: unknown): void {
-  const message =
-    error instanceof ApiRequestError
-      ? t("通信に失敗しました ({code}): {message}", { code: error.code, message: error.message })
-      : (error as Error).message || t("操作を完了できませんでした。");
+/** Says what went wrong; 「もう一度試す」 repeats what was tried, the other button is the other way in. */
+function reportAuthError(error: unknown, again: () => Promise<void> = loginFlow): void {
   showGate({
     title: t("うまくいきませんでした"),
-    body: message,
+    body: errorText(error),
     actions: [
-      { label: t("もう一度試す"), onClick: () => void loginFlow() },
-      { label: t("はじめて使う"), primary: false, onClick: () => void registerFlow() },
+      { label: t("もう一度試す"), onClick: () => void again() },
+      again === registerFlow
+        ? { label: t("パスキーで開く"), primary: false, onClick: () => void loginFlow() }
+        : { label: t("はじめて使う"), primary: false, onClick: () => void startRegistration() },
     ],
     error: true,
     showRecovery: true,
@@ -1696,7 +1775,12 @@ async function recoveryFlow(): Promise<void> {
   elements.gateFootnote.textContent = t("復旧しています……");
   elements.gateFootnote.dataset.state = "idle";
   try {
-    const outcome = await recoverWithKey(value, (text) => confirmRecoveryKey(text));
+    const outcome = await recoverWithKey(value, async (text) => {
+      elements.gateFootnote.textContent = ""; // it is the person's turn
+      const confirmed = await confirmRecoveryKey(text);
+      elements.gateFootnote.textContent = t("復旧しています……");
+      return confirmed;
+    });
     // The typed recovery key has been spent (it is rotated on completion).
     elements.recoveryInput.value = "";
     await startSession({
@@ -1707,8 +1791,9 @@ async function recoveryFlow(): Promise<void> {
     });
     toast(t("復旧が完了しました。"));
   } catch (error) {
-    elements.gateFootnote.textContent = (error as Error).message;
+    elements.gateFootnote.textContent = errorText(error);
     elements.gateFootnote.dataset.state = "error";
+    elements.gateFootnote.scrollIntoView({ block: "nearest" });
   } finally {
     elements.recoveryInput.readOnly = false;
     elements.recoverySubmit.disabled = false;
@@ -1749,7 +1834,7 @@ async function manageSecurity(): Promise<void> {
     credentials = credentialList.credentials.filter((entry) => entry.status === "active");
     sessions = sessionList.sessions;
   } catch (error) {
-    toast((error as Error).message);
+    toast(errorText(error));
     return;
   }
   const day = (value: number): string => new Date(value).toLocaleDateString(localeTag());
@@ -1810,7 +1895,7 @@ async function manageSecurity(): Promise<void> {
       await api.revokeCredential(credentialId);
       toast(t("パスキーを失効しました。"));
     } catch (error) {
-      toast((error as Error).message);
+      toast(errorText(error));
     }
     return;
   }
@@ -1819,7 +1904,7 @@ async function manageSecurity(): Promise<void> {
       await api.revokeSession(decision.slice("end:".length));
       toast(t("セッションを終了しました。"));
     } catch (error) {
-      toast((error as Error).message);
+      toast(errorText(error));
     }
   }
 }
@@ -2038,7 +2123,7 @@ async function archiveAndResetFlow(): Promise<void> {
   } catch (error) {
     if (generation !== state.sessionGeneration) return;
     setSyncState("idle");
-    toast(t("保管できませんでした: {message}", { message: (error as Error).message }));
+    toast(t("保管できませんでした: {message}", { message: errorText(error) }));
   } finally {
     archivingInFlight = false;
     if (archiveViewMode === "closed") elements.app.inert = false;
@@ -2067,7 +2152,7 @@ async function openArchivesOverlay(prefetched?: ArchiveListResponse | null): Pro
     list = prefetched ?? (await api.archives());
   } catch (error) {
     if (generation !== state.sessionGeneration || token !== archiveViewToken) return;
-    elements.archivesBody.replaceChildren(textParagraph((error as Error).message, "archives-empty"));
+    elements.archivesBody.replaceChildren(textParagraph(errorText(error), "archives-empty"));
     return;
   }
   if (generation !== state.sessionGeneration || token !== archiveViewToken || !state.bridge) return;
@@ -2267,7 +2352,7 @@ async function deleteArchiveFromDetail(archiveId: string): Promise<void> {
     await openArchivesOverlay();
   } catch (error) {
     if (generation !== state.sessionGeneration) return;
-    toast((error as Error).message);
+    toast(errorText(error));
   }
 }
 
@@ -2640,7 +2725,7 @@ async function showMoreMenu(): Promise<void> {
           t("この端末に保持しました（{date} まで）。", { date: new Date(expiresAt).toLocaleDateString(localeTag()) }),
         );
       } catch (error) {
-        toast(t("保持できませんでした: {message}", { message: (error as Error).message }));
+        toast(t("保持できませんでした: {message}", { message: errorText(error) }));
       }
       break;
     }
@@ -2649,7 +2734,7 @@ async function showMoreMenu(): Promise<void> {
         await forgetKeptVaultKey(state.unlocked.accountId);
         toast(t("この端末の保持を解除しました。次回はパスキーが必要です。"));
       } catch (error) {
-        toast((error as Error).message);
+        toast(errorText(error));
       }
       break;
     case "lock-now":
@@ -2664,7 +2749,7 @@ async function showMoreMenu(): Promise<void> {
         });
         toast(t("パスキーを追加しました。"));
       } catch (error) {
-        toast((error as Error).message);
+        toast(errorText(error));
       }
       break;
     case "rotate-recovery": {
@@ -2685,7 +2770,7 @@ async function showMoreMenu(): Promise<void> {
           await confirmed;
         }
       } catch (error) {
-        toast((error as Error).message);
+        toast(errorText(error));
       } finally {
         announce();
       }
@@ -2694,18 +2779,29 @@ async function showMoreMenu(): Promise<void> {
     case "security":
       await manageSecurity();
       break;
-    case "end-session":
+    case "end-session": {
+      // The device forgets the key before anything that takes time: a page
+      // closed in the middle must not open again without the passkey (spec §6.4).
+      const { accountId } = state.unlocked;
+      await forgetKeptVaultKey(accountId).catch(() => undefined);
       // Dialogs still due are shown and answered first — above all a recovery
       // key that has already replaced the old one, or is about to (a rotation
       // whose request is still on its way). The reload below would take it
       // off the screen before anyone has seen it.
       await rotationsAnnounced;
       await dialogQueue.whenIdle();
+      // What is not synced yet is sent while the session still works. What
+      // cannot be sent stays here encrypted, for its owner to take up after the
+      // next sign-in (spec §6.4); the sync engine drops the draft of a save
+      // that went through.
+      await Promise.race([
+        state.sync?.saveBeforeSwitch(),
+        new Promise((resolve) => window.setTimeout(resolve, 4000)),
+      ]);
+      await dialogQueue.whenIdle();
+      await state.sync?.persistDraftNow();
       await api.endSession().catch(() => undefined);
-      if (state.unlocked) {
-        await clearAccountDrafts(state.unlocked.accountId);
-        await forgetKeptVaultKey(state.unlocked.accountId).catch(() => undefined);
-      }
+      await forgetKeptVaultKey(accountId).catch(() => undefined); // kept again in the meantime
       state.sessionGeneration += 1;
       serviceWorkerBridge?.reset();
       mediaReady = Promise.resolve(false);
@@ -2714,6 +2810,7 @@ async function showMoreMenu(): Promise<void> {
       state.bridge = null;
       window.location.reload();
       break;
+    }
     case "delete-account": {
       const confirmed = await showDialog({
         title: t("アカウントを削除しますか"),
@@ -2729,15 +2826,19 @@ async function showMoreMenu(): Promise<void> {
           // re-authentication within 5 minutes (spec §5.4). Perform it here so
           // the user is not left with a 403 they cannot resolve.
           await performStepUp();
+          const { sheets } = await api.sheets().catch(() => ({ sheets: [] }));
           await api.deleteAccount(crypto.randomUUID());
           await clearAccountDrafts(state.unlocked.accountId);
           await forgetAllKeptVaultKeys().catch(() => undefined);
+          for (const id of [state.mainDocumentId, ...sheets.map((sheet) => sheet.id)]) {
+            if (id) forgetMark(id, markStorage());
+          }
           state.sessionGeneration += 1;
           serviceWorkerBridge?.reset();
           mediaReady = Promise.resolve(false);
           window.location.reload();
         } catch (error) {
-          toast((error as Error).message);
+          toast(errorText(error));
         }
       }
       break;
@@ -2816,7 +2917,9 @@ document.addEventListener("keydown", (event) => {
 
 elements.gateDetails.addEventListener("toggle", () => {
   if (elements.gateDetails.open) {
-    elements.recoveryInput.focus();
+    elements.recoveryInput.focus({ preventScroll: true });
+    // How far is a matter of the screen: see `.gate-details` in styles.css.
+    elements.gateDetails.scrollIntoView({ block: "nearest" });
   } else {
     elements.recoveryInput.value = "";
   }
@@ -2845,6 +2948,8 @@ document.addEventListener("visibilitychange", () => {
 });
 
 async function boot(): Promise<void> {
+  waitAtGate(t("読み込み中"));
+  const importing = state.pendingImport ? t("追加シートとして取り込む") : undefined;
   try {
     const session = await api.session();
 
@@ -2876,7 +2981,7 @@ async function boot(): Promise<void> {
         body: t("パスキーは作成済みですが、準備が完了していません。"),
         actions: [
           { label: t("続ける"), onClick: () => void loginFlow() },
-          { label: t("はじめて使う"), primary: false, onClick: () => void registerFlow() },
+          { label: t("はじめて使う"), primary: false, onClick: () => void startRegistration() },
         ],
         showRecovery: true,
       });
@@ -2884,7 +2989,7 @@ async function boot(): Promise<void> {
     }
     // A valid session without a device-kept key still needs an explicit unlock.
     showGate({
-      title: t("パスキーで開く"),
+      title: importing ?? t("パスキーで開く"),
       body: t("暗号化された内容を開くため、パスキーを確認します。"),
       actions: [
         { label: t("パスキーで開く"), onClick: () => void unlockFlow() },
@@ -2894,14 +2999,19 @@ async function boot(): Promise<void> {
     });
   } catch (error) {
     if (error instanceof ApiRequestError && error.status === 401) {
-      // First visit (or a new browser): lead with the intro (§4.6 紹介).
-      showGate({
-        actions: [
-          { label: t("はじめて使う"), onClick: () => void startRegistration() },
-          { label: t("パスキーで開く"), primary: false, onClick: () => void loginFlow() },
-        ],
-        showRecovery: true,
-      });
+      const known = hasOpenedSheet(markStorage());
+      const start = { label: t("はじめて使う"), primary: !known, onClick: () => void startRegistration() };
+      const open = { label: t("パスキーで開く"), primary: known, onClick: () => void loginFlow() };
+      // First visit (or a new browser): lead with the intro (§4.6 紹介). Where a
+      // sheet has been opened before, opening it comes first.
+      showGate(known
+        ? {
+          title: importing ?? t("パスキーで開く"),
+          body: t("暗号化された内容を開くため、パスキーを確認します。"),
+          actions: [open, start],
+          showRecovery: true,
+        }
+        : { title: importing, actions: [start, open], showRecovery: true });
       return;
     }
     showGate({
@@ -2964,14 +3074,14 @@ async function bootLinkOrApp(): Promise<void> {
     const text = (await openSheetLink(hash)).replace(/\r\n?/g, "\n");
     const model: DocumentModel = { schemaVersion: 1, blocks: [{ id: crypto.randomUUID(), type: "text", text }], media: {} };
     elements.linkText.textContent = text;
-    elements.gate.hidden = true;
     elements.linkPreview.hidden = false;
+    liftCloth(elements.gate);
     elements.linkPreview.querySelector<HTMLElement>("h1")?.focus({ preventScroll: true });
     elements.linkImport.addEventListener("click", () => {
       state.pendingImport = model;
       history.replaceState(null, "", "/");
-      elements.linkPreview.hidden = true;
-      elements.linkText.textContent = "";
+      // The note stays in sight until there is something to show in its place.
+      elements.linkImport.disabled = true;
       void boot();
     }, { once: true });
   } catch {

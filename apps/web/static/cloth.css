@@ -1,0 +1,287 @@
+/*
+ * The cloth of the entrance (spec §4.2): how it hangs, lifts and falls.
+ *
+ * `.hanging` is one sheet of cloth from the top edge of its layer (#gate,
+ * #intro) with the words printed on it. The words set its height, so the hem
+ * is always below them (200% text, 320 px, landscape). Otherwise it takes its
+ * height from the layer, which the software keyboard does not shrink.
+ *
+ * The cloth itself is one still picture in twelve strips. They are one layer at
+ * rest and only bend against each other while it moves. All movement is
+ * `transform` and `opacity`, so it stays smooth while the page is busy opening
+ * the sheet, and nothing runs while nothing moves.
+ */
+
+/* A dialog in front of the cloth is a piece of paper too, sewn on like a label,
+   until it has closed. (The menu is only there while it closes, when it has
+   locked the page.) */
+.hanging,
+:is(.gate:not([hidden], .is-leaving) ~ .dialog, .gate.is-leaving ~ .dialog:not([open])):not(.dialog--menu) {
+  /* Everything printed on the cloth is ink; paper is for words on ink. Other
+     colours of the app are too weak here (the accent has 1.9:1). */
+  --fg: var(--ink);
+  --muted: var(--ink);
+  --line: var(--ink);
+  --accent: var(--ink);
+  --bg: var(--paper);
+  --surface: var(--paper);
+  --tint: var(--paper);
+  --danger: #d70015;
+  --hover: rgb(23 10 3 / 12%);
+  color-scheme: light;
+
+  & .button {
+    border-width: 2px;
+    border-radius: 0;
+    font-weight: 700;
+  }
+}
+
+.hanging {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 87%; /* of the layer: Safari 27 can count the space under its own bar into svh */
+  --column: 520px;
+  padding: calc(env(safe-area-inset-top, 0px) + clamp(16px, 7svh, 64px))
+    max(24px, env(safe-area-inset-right, 0px), calc((100% - var(--column)) / 2)) 74px
+    max(24px, env(safe-area-inset-left, 0px), calc((100% - var(--column)) / 2));
+  color: var(--ink);
+}
+
+.hanging > :not(.cloth, .cloth-shadow) {
+  position: relative; /* printed on the cloth, not under it */
+}
+
+:is(.gate:not([hidden], .is-leaving) ~ .dialog, .gate.is-leaving ~ .dialog:not([open])):not(.dialog--menu) {
+  --tint: rgb(23 10 3 / 7%);
+  /* The stitch is in the border: what scrolls never passes over it. */
+  border: 0 solid transparent;
+  border-top-width: 18px;
+  border-radius: 0;
+  padding-top: 14px;
+  background:
+    repeating-linear-gradient(90deg, var(--cloth) 0 7px, transparent 7px 12px) 50% 10px / calc(100% - 28px) 2px no-repeat border-box,
+    var(--paper);
+
+  & pre {
+    border-radius: 0;
+  }
+}
+
+.hanging .button {
+  min-height: 54px;
+}
+
+.hanging .button.compact {
+  min-height: 44px;
+}
+
+/* Fading a button would let the cloth through. */
+@media (hover: hover) {
+  .hanging .button:not(.secondary, .ghost):hover {
+    opacity: 1;
+    background: #38180a;
+  }
+}
+
+.hanging :is(.button, summary):focus-visible {
+  outline-width: 3px;
+  outline-offset: 3px;
+}
+
+/* It begins 40 px above the screen: a stretch never bares its upper edge. */
+.cloth {
+  position: absolute;
+  inset: -40px 0 0;
+  container-type: size;
+  pointer-events: none;
+}
+
+.cloth i {
+  position: absolute;
+  inset-block: 0;
+  left: calc(var(--n) * 100cqw / 12);
+  width: calc(100cqw / 12 + 1px); /* 1 px over the next one: no seam */
+  --x: calc(var(--n) * -100cqw / 12);
+  --weave: calc(100% - 13px); /* the hem waves between 3 and 13 px above the box */
+  --picture: url("./cloth-tall.webp");
+  background:
+    repeating-linear-gradient(45deg, transparent, rgb(255 226 200 / 5%) 1px, transparent 2px 3px) var(--x) 0 / 100cqw var(--weave) no-repeat,
+    repeating-linear-gradient(-45deg, transparent, rgb(90 20 0 / 4%) 1px, transparent 2px 3px) var(--x) 0 / 100cqw var(--weave) no-repeat,
+    var(--picture) var(--x) 0 / 100cqw 100% no-repeat,
+    /* Until the picture is there, and without it. */
+    linear-gradient(var(--cloth) 0 0) 0 0 / 100% var(--weave) no-repeat;
+}
+
+@media (min-aspect-ratio: 1/1) {
+  .cloth i {
+    --picture: url("./cloth-wide.webp");
+  }
+}
+
+.cloth i:last-child {
+  width: calc(100cqw / 12); /* else the layer would scroll sideways */
+}
+
+/* Begins high behind the cloth, so that a waving hem never shows its edge. */
+.cloth-shadow {
+  position: absolute;
+  inset: calc(100% - 96px) 0 auto;
+  height: min(190px, 96px + 13svh);
+  pointer-events: none;
+  transform-origin: 0 50%;
+  background: linear-gradient(
+    rgb(var(--cast) / var(--cast-strength)) 48%,
+    rgb(var(--cast) / calc(var(--cast-strength) * 0.62)) 60%,
+    rgb(var(--cast) / calc(var(--cast-strength) * 0.2)) 80%,
+    transparent
+  ) no-repeat; /* else its dark beginning shows again as a hairline below its end */
+}
+
+/* Safari 26 and later colours its bar like the box that is fixed to the upper
+   edge, whatever theme-color says. A pseudo-element does not count. */
+.cloth-top {
+  position: fixed;
+  z-index: 1;
+  inset: 0 0 auto;
+  height: 6px;
+  background: var(--cloth);
+  box-shadow: 0 2px 12px 4px var(--cloth); /* no edge where the folds begin */
+  pointer-events: none;
+}
+
+.is-leaving > .cloth-top {
+  display: none;
+}
+
+/* The system draws its own colours here, so the picture has to go. */
+@media (forced-colors: active) {
+  .cloth,
+  .cloth-top,
+  .cloth-shadow {
+    display: none;
+  }
+
+  .hanging {
+    background: Canvas;
+    color: CanvasText;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Movement                                                            */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Lift: 260 ms and straight away. The first line of the page, where the caret
+ * is, is uncovered last: the hem is above it after 200 ms, and it flies on past
+ * the edge, so nothing slows down in front of the text. Fall: thrown down, the
+ * words are in place after 360 ms, a stretch of 1%, and the hem is still after
+ * 700 ms.
+ * Browsers without linear() use the cubic-bezier before it.
+ */
+.is-leaving > .hanging {
+  animation: cloth-lift 260ms cubic-bezier(0.32, 0.1, 0.6, 1) forwards;
+  animation-timing-function: linear(0, 0.05, 0.13, 0.235, 0.35, 0.465, 0.575, 0.678, 0.77, 0.85, 0.92, 0.965, 0.99, 1);
+}
+
+.is-falling > .hanging {
+  animation: cloth-fall 460ms cubic-bezier(0.4, 0.1, 0.7, 1) backwards;
+  animation-timing-function: linear(0, 0.04, 0.084, 0.13, 0.18, 0.233, 0.29, 0.349, 0.412, 0.478, 0.548, 0.62, 0.696, 0.775, 0.857, 0.943, 1.006, 1.01, 1.006, 1.002, 1);
+}
+
+.is-leaving > .hanging .cloth i {
+  animation: cloth-strip-lift 260ms linear forwards;
+}
+
+.is-falling > .hanging .cloth i {
+  animation: cloth-strip-fall 700ms linear backwards;
+}
+
+.is-leaving > .hanging .cloth-shadow {
+  animation: cloth-shadow-out 260ms linear forwards;
+}
+
+.is-falling > .hanging .cloth-shadow {
+  animation: cloth-shadow-in 460ms linear backwards;
+}
+
+@keyframes cloth-lift {
+  to {
+    transform: translateY(-112%);
+  }
+}
+
+@keyframes cloth-fall {
+  from {
+    transform: translateY(-104%);
+  }
+}
+
+/*
+ * The hem is the sum of three curves across the width x = 0…1, in % of the
+ * height of the cloth (+ is lower): a = 4.6((x − .64)/.64)² − .5, where the pull
+ * is not; b = 1.9 sin(2π·1.25x + .6) and c = 1.5 sin(2π·1.7x − 1.4), travelling
+ * waves. Each strip has their value in its middle and their rise across it
+ * (da, db, dc); the keyframes mix them. In between, Safari blends whole
+ * matrices, in which the edges of two strips part: hence so many steps.
+ */
+.cloth i:nth-child(1) { --n: 0; --a: 3.54; --da: -1.12; --b: 1.44; --db: 0.73; --c: -1.11; --dc: 0.75; }
+.cloth i:nth-child(2) { --n: 1; --a: 2.5; --da: -0.96; --b: 1.8; --db: -0.01; --c: -0.09; --dc: 1.29; }
+.cloth i:nth-child(3) { --n: 2; --a: 1.61; --da: -0.81; --b: 1.42; --db: -0.75; --c: 0.99; --dc: 0.88; }
+.cloth i:nth-child(4) { --n: 3; --a: 0.88; --da: -0.65; --b: 0.45; --db: -1.18; --c: 1.34; --dc: -0.19; }
+.cloth i:nth-child(5) { --n: 4; --a: 0.31; --da: -0.5; --b: -0.71; --db: -1.12; --c: 0.69; --dc: -1.11; }
+.cloth i:nth-child(6) { --n: 5; --a: -0.11; --da: -0.34; --b: -1.57; --db: -0.6; --c: -0.47; --dc: -1.21; }
+.cloth i:nth-child(7) { --n: 6; --a: -0.37; --da: -0.18; --b: -1.78; --db: 0.17; --c: -1.28; --dc: -0.41; }
+.cloth i:nth-child(8) { --n: 7; --a: -0.48; --da: -0.03; --b: -1.26; --db: 0.87; --c: -1.14; --dc: 0.69; }
+.cloth i:nth-child(9) { --n: 8; --a: -0.43; --da: 0.13; --b: -0.22; --db: 1.21; --c: -0.16; --dc: 1.28; }
+.cloth i:nth-child(10) { --n: 9; --a: -0.22; --da: 0.28; --b: 0.92; --db: 1.05; --c: 0.95; --dc: 0.92; }
+.cloth i:nth-child(11) { --n: 10; --a: 0.14; --da: 0.44; --b: 1.67; --db: 0.46; --c: 1.35; --dc: -0.12; }
+.cloth i:nth-child(12) { --n: 11; --a: 0.66; --da: 0.6; --b: 1.73; --db: -0.33; --c: 0.75; --dc: -1.07; }
+
+@keyframes cloth-strip-lift {
+  0% { transform: translateY(calc((var(--a) * 0 + var(--b) * 0 + var(--c) * 0) * 1cqh)) skewY(atan2(calc((var(--da) * 0 + var(--db) * 0 + var(--dc) * 0) * 1cqh), calc(100cqw / 12))); }
+  6% { transform: translateY(calc((var(--a) * 0.25 + var(--b) * 0.167 + var(--c) * -0.067) * 1cqh)) skewY(atan2(calc((var(--da) * 0.25 + var(--db) * 0.167 + var(--dc) * -0.067) * 1cqh), calc(100cqw / 12))); }
+  12% { transform: translateY(calc((var(--a) * 0.5 + var(--b) * 0.333 + var(--c) * -0.133) * 1cqh)) skewY(atan2(calc((var(--da) * 0.5 + var(--db) * 0.333 + var(--dc) * -0.133) * 1cqh), calc(100cqw / 12))); }
+  18% { transform: translateY(calc((var(--a) * 0.75 + var(--b) * 0.5 + var(--c) * -0.2) * 1cqh)) skewY(atan2(calc((var(--da) * 0.75 + var(--db) * 0.5 + var(--dc) * -0.2) * 1cqh), calc(100cqw / 12))); }
+  26% { transform: translateY(calc((var(--a) * 0.95 + var(--b) * 0.433 + var(--c) * 0.167) * 1cqh)) skewY(atan2(calc((var(--da) * 0.95 + var(--db) * 0.433 + var(--dc) * 0.167) * 1cqh), calc(100cqw / 12))); }
+  34% { transform: translateY(calc((var(--a) * 1.15 + var(--b) * 0.367 + var(--c) * 0.533) * 1cqh)) skewY(atan2(calc((var(--da) * 1.15 + var(--db) * 0.367 + var(--dc) * 0.533) * 1cqh), calc(100cqw / 12))); }
+  42% { transform: translateY(calc((var(--a) * 1.35 + var(--b) * 0.3 + var(--c) * 0.9) * 1cqh)) skewY(atan2(calc((var(--da) * 1.35 + var(--db) * 0.3 + var(--dc) * 0.9) * 1cqh), calc(100cqw / 12))); }
+  51.333% { transform: translateY(calc((var(--a) * 1.267 + var(--b) * -0.1 + var(--c) * 0.867) * 1cqh)) skewY(atan2(calc((var(--da) * 1.267 + var(--db) * -0.1 + var(--dc) * 0.867) * 1cqh), calc(100cqw / 12))); }
+  60.667% { transform: translateY(calc((var(--a) * 1.183 + var(--b) * -0.5 + var(--c) * 0.833) * 1cqh)) skewY(atan2(calc((var(--da) * 1.183 + var(--db) * -0.5 + var(--dc) * 0.833) * 1cqh), calc(100cqw / 12))); }
+  70% { transform: translateY(calc((var(--a) * 1.1 + var(--b) * -0.9 + var(--c) * 0.8) * 1cqh)) skewY(atan2(calc((var(--da) * 1.1 + var(--db) * -0.9 + var(--dc) * 0.8) * 1cqh), calc(100cqw / 12))); }
+  80% { transform: translateY(calc((var(--a) * 0.967 + var(--b) * -0.933 + var(--c) * 0.4) * 1cqh)) skewY(atan2(calc((var(--da) * 0.967 + var(--db) * -0.933 + var(--dc) * 0.4) * 1cqh), calc(100cqw / 12))); }
+  90% { transform: translateY(calc((var(--a) * 0.833 + var(--b) * -0.967 + var(--c) * 0) * 1cqh)) skewY(atan2(calc((var(--da) * 0.833 + var(--db) * -0.967 + var(--dc) * 0) * 1cqh), calc(100cqw / 12))); }
+  100% { transform: translateY(calc((var(--a) * 0.7 + var(--b) * -1 + var(--c) * -0.4) * 1cqh)) skewY(atan2(calc((var(--da) * 0.7 + var(--db) * -1 + var(--dc) * -0.4) * 1cqh), calc(100cqw / 12))); }
+}
+
+@keyframes cloth-strip-fall {
+  0% { transform: translateY(calc((var(--a) * -0.7 + var(--b) * 0.8 + var(--c) * 0.2) * 1cqh)) skewY(atan2(calc((var(--da) * -0.7 + var(--db) * 0.8 + var(--dc) * 0.2) * 1cqh), calc(100cqw / 12))); }
+  11.333% { transform: translateY(calc((var(--a) * -0.8 + var(--b) * 0.6 + var(--c) * 0.433) * 1cqh)) skewY(atan2(calc((var(--da) * -0.8 + var(--db) * 0.6 + var(--dc) * 0.433) * 1cqh), calc(100cqw / 12))); }
+  22.667% { transform: translateY(calc((var(--a) * -0.9 + var(--b) * 0.4 + var(--c) * 0.667) * 1cqh)) skewY(atan2(calc((var(--da) * -0.9 + var(--db) * 0.4 + var(--dc) * 0.667) * 1cqh), calc(100cqw / 12))); }
+  34% { transform: translateY(calc((var(--a) * -1 + var(--b) * 0.2 + var(--c) * 0.9) * 1cqh)) skewY(atan2(calc((var(--da) * -1 + var(--db) * 0.2 + var(--dc) * 0.9) * 1cqh), calc(100cqw / 12))); }
+  43.333% { transform: translateY(calc((var(--a) * -0.85 + var(--b) * -0.1 + var(--c) * 0.7) * 1cqh)) skewY(atan2(calc((var(--da) * -0.85 + var(--db) * -0.1 + var(--dc) * 0.7) * 1cqh), calc(100cqw / 12))); }
+  52.667% { transform: translateY(calc((var(--a) * -0.7 + var(--b) * -0.4 + var(--c) * 0.5) * 1cqh)) skewY(atan2(calc((var(--da) * -0.7 + var(--db) * -0.4 + var(--dc) * 0.5) * 1cqh), calc(100cqw / 12))); }
+  62% { transform: translateY(calc((var(--a) * -0.55 + var(--b) * -0.7 + var(--c) * 0.3) * 1cqh)) skewY(atan2(calc((var(--da) * -0.55 + var(--db) * -0.7 + var(--dc) * 0.3) * 1cqh), calc(100cqw / 12))); }
+  66.667% { transform: translateY(calc((var(--a) * -0.307 + var(--b) * -0.567 + var(--c) * 0.033) * 1cqh)) skewY(atan2(calc((var(--da) * -0.307 + var(--db) * -0.567 + var(--dc) * 0.033) * 1cqh), calc(100cqw / 12))); }
+  71.333% { transform: translateY(calc((var(--a) * -0.063 + var(--b) * -0.433 + var(--c) * -0.233) * 1cqh)) skewY(atan2(calc((var(--da) * -0.063 + var(--db) * -0.433 + var(--dc) * -0.233) * 1cqh), calc(100cqw / 12))); }
+  76% { transform: translateY(calc((var(--a) * 0.18 + var(--b) * -0.3 + var(--c) * -0.5) * 1cqh)) skewY(atan2(calc((var(--da) * 0.18 + var(--db) * -0.3 + var(--dc) * -0.5) * 1cqh), calc(100cqw / 12))); }
+  80% { transform: translateY(calc((var(--a) * 0.1 + var(--b) * -0.16 + var(--c) * -0.26) * 1cqh)) skewY(atan2(calc((var(--da) * 0.1 + var(--db) * -0.16 + var(--dc) * -0.26) * 1cqh), calc(100cqw / 12))); }
+  84% { transform: translateY(calc((var(--a) * 0.02 + var(--b) * -0.02 + var(--c) * -0.02) * 1cqh)) skewY(atan2(calc((var(--da) * 0.02 + var(--db) * -0.02 + var(--dc) * -0.02) * 1cqh), calc(100cqw / 12))); }
+  88% { transform: translateY(calc((var(--a) * -0.06 + var(--b) * 0.12 + var(--c) * 0.22) * 1cqh)) skewY(atan2(calc((var(--da) * -0.06 + var(--db) * 0.12 + var(--dc) * 0.22) * 1cqh), calc(100cqw / 12))); }
+  92% { transform: translateY(calc((var(--a) * -0.04 + var(--b) * 0.08 + var(--c) * 0.147) * 1cqh)) skewY(atan2(calc((var(--da) * -0.04 + var(--db) * 0.08 + var(--dc) * 0.147) * 1cqh), calc(100cqw / 12))); }
+  96% { transform: translateY(calc((var(--a) * -0.02 + var(--b) * 0.04 + var(--c) * 0.073) * 1cqh)) skewY(atan2(calc((var(--da) * -0.02 + var(--db) * 0.04 + var(--dc) * 0.073) * 1cqh), calc(100cqw / 12))); }
+  100% { transform: translateY(calc((var(--a) * 0 + var(--b) * 0 + var(--c) * 0) * 1cqh)) skewY(atan2(calc((var(--da) * 0 + var(--db) * 0 + var(--dc) * 0) * 1cqh), calc(100cqw / 12))); }
+}
+
+@keyframes cloth-shadow-out {
+  45% { transform: scaleY(1.5); opacity: 0.66; }
+  80% { opacity: 0.4; }
+  100% { transform: scaleY(1.9); opacity: 0; }
+}
+
+@keyframes cloth-shadow-in {
+  0% { transform: scaleY(1.9); opacity: 0.3; }
+  78% { transform: scaleY(1.2); opacity: 0.8; }
+}

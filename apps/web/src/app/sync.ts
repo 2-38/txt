@@ -242,9 +242,10 @@ export class SyncEngine {
 
   /**
    * Writes the encrypted local draft now instead of at the end of the
-   * coalescing window (lock, page hidden). Returns once it is stored.
+   * coalescing window (lock, page hidden). False: the device could not store
+   * it, and the text is only on the screen.
    */
-  persistDraftNow(): Promise<void> {
+  persistDraftNow(): Promise<boolean> {
     return this.drafts.flush();
   }
 

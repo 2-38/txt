@@ -18,9 +18,15 @@ export function prefersReducedMotion(): boolean {
  * `animationend` never fires in a background tab or when motion is reduced, so
  * a timeout backs it up: the UI can never stay stuck half-visible. Layers must
  * also drop pointer events while leaving (styles.css) so a slow exit never
- * blocks the screen underneath.
+ * blocks the screen underneath. `mover` is the part whose animation counts, when
+ * that is not the layer itself.
  */
-export function playExit(element: HTMLElement, className: string, timeoutMs = 400): Promise<void> {
+export function playExit(
+  element: HTMLElement,
+  className: string,
+  timeoutMs = 400,
+  mover: HTMLElement = element,
+): Promise<void> {
   cancelExit(element);
   if (element.hidden) return Promise.resolve();
   return new Promise((resolve) => {
@@ -37,7 +43,7 @@ export function playExit(element: HTMLElement, className: string, timeoutMs = 40
       resolve();
     };
     const onEnd = (event: AnimationEvent): void => {
-      if (event.target === element) finish();
+      if (event.target === mover) finish();
     };
     element.addEventListener("animationend", onEnd);
     element.classList.add(className);

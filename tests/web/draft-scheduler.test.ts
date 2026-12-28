@@ -215,4 +215,47 @@ describe("DraftScheduler", () => {
     await scheduler.flush();
     expect(written).toEqual(["ok"]);
   });
+
+  it("spec: a flush tells whether the device holds the text, and tries again what it could not store (§6.4)", async () => {
+    let content = "only here";
+    let full = true;
+    const written: string[] = [];
+    const scheduler = new DraftScheduler({
+      delayMs: 200,
+      capture: () => {
+        const snapshot = content;
+        return async () => {
+          if (full) throw new Error("quota");
+          written.push(snapshot);
+        };
+      },
+      clear: async () => undefined,
+    });
+    expect(await scheduler.flush()).toBe(true); // nothing to store
+    scheduler.noteChange();
+    expect(await scheduler.flush()).toBe(false);
+    // Nothing was typed since, but the text is still only on the screen.
+    expect(await scheduler.flush()).toBe(false);
+    full = false;
+    content = "only here, and more";
+    expect(await scheduler.flush()).toBe(true);
+    expect(await scheduler.flush()).toBe(true);
+    expect(written).toEqual(["only here, and more"]);
+  });
+
+  it("does not store again what the server holds, or what has left the page, after a failed write", async () => {
+    const capture = vi.fn(() => async () => { throw new Error("quota"); });
+    const scheduler = new DraftScheduler({
+      delayMs: 200, capture, clear: async () => { throw new Error("quota"); },
+    });
+    scheduler.noteChange();
+    await scheduler.flush();
+    await scheduler.clear();
+    expect(await scheduler.flush()).toBe(true);
+    scheduler.noteChange();
+    await scheduler.flush();
+    scheduler.cancel();
+    expect(await scheduler.flush()).toBe(true);
+    expect(capture).toHaveBeenCalledTimes(2);
+  });
 });

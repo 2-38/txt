@@ -25,6 +25,8 @@ export class DraftScheduler {
   private dirty = false;
   private pending: Job | null = null;
   private draining: Promise<void> | null = null;
+  /** The newest snapshot did not reach the device. */
+  private failed = false;
 
   constructor(options: {
     /** Length of the coalescing window. */
@@ -52,14 +54,18 @@ export class DraftScheduler {
     }, this.delayMs);
   }
 
-  /** Persists outstanding changes now (page hidden, lock, shutdown). */
-  flush(): Promise<void> {
+  /**
+   * Persists outstanding changes now (page hidden, lock, shutdown), and once
+   * more what could not be written before. False: the device did not take it.
+   */
+  async flush(): Promise<boolean> {
     this.cancelTimer();
-    if (this.dirty) {
+    if (this.dirty || this.failed) {
       this.dirty = false;
       this.pending = this.capture();
     }
-    return this.drain();
+    await this.drain();
+    return !this.failed;
   }
 
   /** The server holds the content: drop the draft and any unwritten snapshot. */
@@ -78,6 +84,7 @@ export class DraftScheduler {
   cancel(): void {
     this.cancelTimer();
     this.dirty = false;
+    this.failed = false;
   }
 
   private cancelTimer(): void {
@@ -106,6 +113,7 @@ export class DraftScheduler {
           } catch {
             stored = false;
           }
+          this.failed = !stored && job !== this.clearDraft;
         }
       } finally {
         this.draining = null;

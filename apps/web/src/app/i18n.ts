@@ -100,7 +100,6 @@ const EN: Record<string, string> = {
     "Use another supported passkey, or a recovery key.",
   別のパスキーを試す: "Try another passkey",
   "ロックしました。": "Locked.",
-  "ロックしました。次回はパスキーが必要です。": "Locked. You'll need your passkey next time.",
   接続できません: "Can't connect",
   "ネットワークを確認して、もう一度お試しください。": "Check your network and try again.",
   登録を完了してください: "Finish setting up",
@@ -399,7 +398,6 @@ export function applyStaticLocale(): void {
   setText("#link-import", t("追加シートとして取り込む"));
   setText("#link-close", t("閉じる"));
   setText(".empty-hint", t("ここから書く。自動で保存されます。"));
-  setAttr("#editor-host", "aria-label", t("テキスト"));
   setAttr("#attach-button", "title", t("添付"));
   setAttr("#attach-button", "aria-label", t("添付"));
   setAttr("#more-button", "title", t("その他"));

@@ -124,6 +124,10 @@ function appStubs() {
     bridge: null as { lock(): void } | null,
     attaching: new Map(),
     document: { schemaVersion: 1, blocks: [{ id: "00000000-0000-4000-8000-000000000001", type: "text", text: "" }], media: {} },
+    sync: {
+      saveBeforeSwitch: async () => { log.push("saved"); return true; },
+      persistDraftNow: async () => { log.push("draft kept"); },
+    },
   };
   const api = {
     credentials: async () => { await lists; return { credentials: [{ credentialId: "c1", status: "active", createdAt: 0 }] }; },
@@ -140,7 +144,7 @@ function appStubs() {
     rotateRecoveryKey: () => new Promise<string>((resolve) => { log.push("rotation sent"); releaseRotation = resolve; }),
     releaseRotation: (key: string): void => releaseRotation(key),
     clearAccountDrafts: async () => { log.push("drafts cleared"); },
-    forgetKeptVaultKey: async () => undefined,
+    forgetKeptVaultKey: async () => { log.push("key forgotten"); },
     reload: (): void => { log.push("reload"); },
   };
 }
@@ -159,7 +163,7 @@ function harness(Queue: typeof SerialQueue = SerialQueue) {
     "elements", "SerialQueue", "document", "window", "buttonClass", "menuItem", "t", "serializeDocument",
     "pruneUnreferencedMedia", "isEmptyDocumentModel", "extractPlainText", "archiveAndResetFlow", "openArchivesOverlay",
     "cachedArchiveCount",
-    "DIALOG_INPUT_GUARD_MS", "performance", "state", "api", "toast", "localeTag", "performStepUp",
+    "DIALOG_INPUT_GUARD_MS", "performance", "state", "api", "toast", "localeTag", "errorText", "performStepUp",
     "loadKeptVaultKey", "rotateRecoveryKey", "clearAccountDrafts", "forgetKeptVaultKey", "serviceWorkerBridge",
     "mediaReady", "setToolButton", "downloadText", "RECOVERY_HELP", "navigator", "lockVaultForget",
     code,
@@ -171,9 +175,9 @@ function harness(Queue: typeof SerialQueue = SerialQueue) {
       location: { reload: app.reload },
     },
     () => "button", () => new FakeElement(), (text: string) => text, (value: unknown) => JSON.stringify(value),
-    (doc: unknown) => doc, () => true, () => "", async () => undefined, async () => undefined,
+    (doc: unknown) => doc, () => true, (doc: { text?: string }) => doc.text ?? "", async () => undefined, async () => undefined,
     null,
-    GUARD_MS, performance, app.state, app.api, (message: string) => { app.toasts.push(message); }, () => "ja-JP", async () => undefined,
+    GUARD_MS, performance, app.state, app.api, (message: string) => { app.toasts.push(message); }, () => "ja-JP", (error: Error) => error.message, async () => undefined,
     app.loadKeptVaultKey, app.rotateRecoveryKey, app.clearAccountDrafts, app.forgetKeptVaultKey, null,
     Promise.resolve(true), () => undefined, () => undefined, "help", {}, () => lock(),
   ) as Dialogs;
@@ -418,16 +422,16 @@ describe("the shared dialog", () => {
     expect(h.shown()).toBe("その他");
     h.press("end-session"); // …and ends the session before the answer arrives
     await guard();
-    // The server may already have replaced the old key: nothing is ended and
-    // nothing is reloaded until the new one has been shown and answered.
-    expect(h.app.log).toEqual(["rotation sent"]);
+    // The server may already have replaced the old key: the session is
+    // not ended and nothing is reloaded until the new one has been shown and answered.
+    expect(h.app.log).toEqual(["rotation sent", "key forgotten"]);
     h.app.releaseRotation("NEW-KEY");
     await guard();
     expect(h.shown()).toBe("復旧キーを保存してください");
-    expect(h.app.log).toEqual(["rotation sent"]);
+    expect(h.app.log).toEqual(["rotation sent", "key forgotten"]);
     h.press("confirm");
     await settle();
-    expect(h.app.log).toEqual(["rotation sent", "api.endSession", "drafts cleared", "reload"]);
+    expect(h.app.log).toEqual(["rotation sent", "key forgotten", "saved", "draft kept", "api.endSession", "key forgotten", "reload"]);
   });
 
   it("spec: ending the session with nothing pending is not held up", async () => {
@@ -436,7 +440,10 @@ describe("the shared dialog", () => {
     await settle();
     h.press("end-session");
     await settle();
-    expect(h.app.log).toEqual(["api.endSession", "drafts cleared", "reload"]);
+    // First of all the page stops opening by itself, however long the rest takes.
+    // Then the text is sent while the session still works, and what could not be
+    // sent stays (§6.4).
+    expect(h.app.log).toEqual(["key forgotten", "saved", "draft kept", "api.endSession", "key forgotten", "reload"]);
   });
 
   it("spec: the passkey list opens for the session that asked for it", async () => {

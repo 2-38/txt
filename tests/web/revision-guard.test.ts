@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { RevisionGuard } from "../../apps/web/src/app/revision-guard.ts";
+import { forgetMark, hasOpenedSheet, RevisionGuard } from "../../apps/web/src/app/revision-guard.ts";
 
 function memoryStorage(initial: Record<string, string> = {}) {
   const data = new Map(Object.entries(initial));
@@ -219,5 +219,39 @@ describe("RevisionGuard", () => {
     expect.soft(page.accepts(10)).toBe(false);
     page.record(13);
     expect(data.get(`txt.seen.${DOC}`)).toBe("13");
+  });
+});
+
+describe("who has been here before (spec §4.6)", () => {
+  const storage = (initial: Record<string, string>) => {
+    const data = new Map(Object.entries(initial));
+    return {
+      get length() { return data.size; },
+      key: (index: number) => [...data.keys()][index] ?? null,
+      removeItem: (key: string) => { data.delete(key); },
+    };
+  };
+
+  it("knows a browser in which a sheet has been opened", () => {
+    expect(hasOpenedSheet(storage({ "txt.lang": "ja", [`txt.seen.${DOC}`]: "3" }))).toBe(true);
+  });
+
+  it("does not take a guest of a shared sheet, or anything else, for its owner", () => {
+    expect(hasOpenedSheet(storage({ "txt.lang": "ja", "txt.seen.shared:abc": "3" }))).toBe(false);
+    expect(hasOpenedSheet(storage({}))).toBe(false);
+  });
+
+  it("knows nothing where storage is blocked", () => {
+    expect(hasOpenedSheet(null)).toBe(false);
+    expect(hasOpenedSheet({ get length(): number { throw new Error("blocked"); }, key: () => null })).toBe(false);
+  });
+
+  it("forgets the sheets of a deleted account and no others", () => {
+    const own = storage({ [`txt.seen.${DOC}`]: "3", "txt.seen.other": "1" });
+    forgetMark(DOC, own);
+    expect(own.length).toBe(1);
+    forgetMark("other", own);
+    expect(hasOpenedSheet(own)).toBe(false);
+    expect(() => forgetMark(DOC, null)).not.toThrow();
   });
 });

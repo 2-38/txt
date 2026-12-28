@@ -248,14 +248,24 @@ export async function recoverWithKey(
    */
   confirmNewKey: (newRecoveryKeyText: string) => Promise<boolean>,
 ): Promise<RecoveryOutcome> {
-  const parsed = await parseRecoveryKey(recoveryKeyText);
+  // Mistyped, or not a recovery key at all: the reasons of the parser are for
+  // developers (spec §4.7).
+  const parsed = await parseRecoveryKey(recoveryKeyText).catch(() => {
+    throw new Error(t("復旧情報が見つかりません。"));
+  });
   // Kept until the recovery is committed or abandoned: restarting a lapsed
   // recovery session needs it again (spec §7.2). Wiped in the `finally`.
   const recoveryAuth = await deriveRecoveryAuth(parsed.seed, parsed.accountId);
   let vaultKey: Uint8Array | null = null;
   let committed = false;
   try {
-  await api.recoveryStart(parsed.accountId, toBase64Url(recoveryAuth));
+  await api.recoveryStart(parsed.accountId, toBase64Url(recoveryAuth)).catch((error: unknown) => {
+    // Well formed, but no longer (or never) the key of an account.
+    if (error instanceof ApiRequestError && [401, 403, 404].includes(error.status)) {
+      throw new Error(t("復旧情報が見つかりません。"));
+    }
+    throw error;
+  });
 
   const keys = await api.keys();
   const recovery = keys.recovery;

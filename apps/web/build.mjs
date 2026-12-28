@@ -53,6 +53,17 @@ const workers = await esbuild.build({
   splitting: false,
 });
 
+// One stylesheet for the browser: the cloth of the entrance has its own source
+// file, and its pictures get hashed names like the bundles.
+await esbuild.build({
+  entryPoints: { styles: path.join(root, "static/styles.css") },
+  bundle: true,
+  minifyWhitespace: true,
+  outdir: dist,
+  assetNames: "assets/[name].[hash]",
+  loader: { ".webp": "file" },
+});
+
 const result = { metafile: { outputs: { ...app.metafile.outputs, ...workers.metafile.outputs } } };
 
 // The Service Worker must be reachable at a stable, unhashed path.
@@ -75,7 +86,6 @@ await fs.copyFile(path.join(dist, "assets", swOutput), path.join(dist, "sw.js"))
 
 for (const name of [
   "index.html",
-  "styles.css",
   "manifest.webmanifest",
   "icon.svg",
   // Share card and crawler files (spec §14).
