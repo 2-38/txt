@@ -59,7 +59,7 @@ function harness(players: Player[] = []) {
     } }, mediaReady: Promise.resolve(true), HTMLMediaElement: Player,
     AbortController, DOMException, crypto: { randomUUID: () => "placeholder" },
     window: { setTimeout: (handler: () => void, ms: number) => setTimeout(handler, ms) }, Promise, Error,
-    t: (text: string) => text,
+    t: (text: string) => text, errorText: (error: Error) => error.message,
     classify: () => "video", renderAttachProgress: vi.fn(), toast,
     uploadFile: (options: { onStarted: (id: string) => void }) => {
       options.onStarted("uploaded");

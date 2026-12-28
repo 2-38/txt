@@ -33,6 +33,19 @@ import { t } from "./i18n.ts";
 
 export const MEDIA_NODE = "media";
 
+const SURFACE_ATTRIBUTES = {
+  // Keep the editing surface free of spellcheck/autocorrect rewriting:
+  // those are app-controllable automatic replacements (spec §9.4).
+  spellcheck: "false",
+  writingsuggestions: "false",
+  autocorrect: "off",
+  autocapitalize: "off",
+  translate: "no",
+  class: "txt-editor-surface",
+  role: "textbox",
+  "aria-multiline": "true",
+};
+
 /**
  * Restricted schema (spec §9.2): an empty mark set, `block` paragraphs and
  * indivisible `media` blocks.
@@ -226,18 +239,7 @@ export class Editor {
     this.view = new EditorView(host, {
       state,
       dispatchTransaction: (transaction) => this.applyTransaction(transaction),
-      attributes: {
-        // Keep the editing surface free of spellcheck/autocorrect rewriting:
-        // those are app-controllable automatic replacements (spec §9.4).
-        spellcheck: "false",
-        writingsuggestions: "false",
-        autocorrect: "off",
-        autocapitalize: "off",
-        translate: "no",
-        class: "txt-editor-surface",
-        role: "textbox",
-        "aria-multiline": "true",
-      },
+      attributes: SURFACE_ATTRIBUTES,
       nodeViews: {
         [MEDIA_NODE]: (node) => this.createMediaNodeView(node),
       },
@@ -260,6 +262,13 @@ export class Editor {
   /** True when it is safe to synchronize or apply a remote version. */
   isSafePoint(): boolean {
     return this.compositionState === "idle" && !this.view.composing;
+  }
+
+  /** Names the text field itself: a screen reader reads what has the focus, not its wrapper. */
+  describe(label: string, readOnly: boolean): void {
+    this.view.setProps({
+      attributes: { ...SURFACE_ATTRIBUTES, "aria-label": label, "aria-readonly": String(readOnly) },
+    });
   }
 
   setEditable(editable: boolean): void {

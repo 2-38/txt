@@ -70,8 +70,9 @@ describe("public shell metadata", () => {
   it("offers a 180×180 touch icon and light/dark theme colours", () => {
     expect(link("apple-touch-icon")).toBe("/apple-touch-icon.png");
     expect(pngSize("apple-touch-icon.png")).toEqual({ width: 180, height: 180 });
-    expect(head).toMatch(/<meta name="theme-color" content="#ffffff" media="\(prefers-color-scheme: light\)"/);
-    expect(head).toMatch(/<meta name="theme-color" content="#0b0b0c" media="\(prefers-color-scheme: dark\)"/);
+    // The cloth first (spec §4.2); `data-paper` is the colour once the page is open.
+    expect(head).toMatch(/<meta name="theme-color" content="#ff5f0f" data-paper="#ffffff" media="\(prefers-color-scheme: light\)"/);
+    expect(head).toMatch(/<meta name="theme-color" content="#ff5f0f" data-paper="#0b0b0c" media="\(prefers-color-scheme: dark\)"/);
   });
 });
 

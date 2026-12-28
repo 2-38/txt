@@ -123,7 +123,8 @@ function classifyError(error: unknown): WebAuthnError {
     }
   }
   if (error instanceof WebAuthnError) return error;
-  return new WebAuthnError("failed", (error as Error).message ?? t("パスキーの操作に失敗しました。"));
+  // The browser's own message is technical and always English (spec §4.7).
+  return new WebAuthnError("failed", t("パスキーの操作に失敗しました。"));
 }
 
 export interface PrfResult {

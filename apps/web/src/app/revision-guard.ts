@@ -34,6 +34,32 @@ export interface MarkLocks {
 
 const KEY_PREFIX = "txt.seen.";
 
+/**
+ * True when somebody has opened a sheet of their own in this browser: they come
+ * back to open it, not to start again (spec §4.6). Sheets seen through a link
+ * (`shared:`) belong to someone else.
+ */
+export function hasOpenedSheet(storage: Pick<Storage, "length" | "key"> | null): boolean {
+  try {
+    for (let index = 0; index < (storage?.length ?? 0); index += 1) {
+      const key = storage!.key(index) ?? "";
+      if (key.startsWith(KEY_PREFIX) && !key.startsWith(`${KEY_PREFIX}shared:`)) return true;
+    }
+  } catch {
+    // Storage blocked: nothing is known about this browser.
+  }
+  return false;
+}
+
+/** Drops the mark of a document that no longer exists (its account was deleted). */
+export function forgetMark(documentId: string, storage: Pick<Storage, "removeItem"> | null): void {
+  try {
+    storage?.removeItem(`${KEY_PREFIX}${documentId}`);
+  } catch {
+    // Storage blocked: there is no mark either.
+  }
+}
+
 export class RevisionGuard {
   private readonly key: string;
   private storage: MarkStorage | null;

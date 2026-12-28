@@ -1,17 +1,27 @@
 /* txt.2-38.com — spec §4.2
  *
- * "活字" (type): white page, ink-black type, one accent colour. The editing
- * surface is a centred column of readable measure on the bare page — no card,
- * no paper shadow, no fake Apple window chrome. Text prioritises Hiragino
- * sans-serif; the editor uses 16 CSS px, line-height 1.8 and 0.02em tracking.
- * UI text stays at its existing size; the wordmark keeps its monospace face.
+ * An orange cloth hangs at the entrance (cloth.css); behind it is the page:
+ * white, ink-black type, one accent colour. The editing surface is a centred
+ * column of readable measure on the bare page — no cloth, no card, no paper
+ * shadow, no fake Apple window chrome. Text prioritises Hiragino sans-serif;
+ * the editor uses 16 CSS px, line-height 1.8 and 0.02em tracking. UI text stays
+ * at its existing size.
  *
  * Motion rule (spec §4.2): animations live only on layers outside the editing
  * surface (gate, intro, dialog, toast, hints). Nothing inside or wrapping
  * `.editor` is transformed or has its opacity animated — both are IME hazards.
  */
 
+@import "./cloth.css";
+
 :root {
+  /* The entrance: the cloth, what is printed on it, paper on it, and the
+     shadow it casts on the page. The same in the dark, except the shadow. */
+  --cloth: #ff5f0f;
+  --ink: #170a03;
+  --paper: #fffdf8;
+  --cast: 26 9 3;
+  --cast-strength: 0.24;
   --bg: #ffffff;
   --surface: #ffffff;
   --fg: #111111;
@@ -19,7 +29,7 @@
   --line: #e5e5ea;
   --tint: #f2f2f4;
   --hover: rgb(17 17 17 / 6%);
-  --accent: #0a84ff;
+  --accent: #b83e00; /* --cloth, dark enough for text: 5.6:1 */
   --danger: #d70015;
   --on-danger: #ffffff;
   --shadow: 0 24px 64px rgb(0 0 0 / 16%), 0 2px 8px rgb(0 0 0 / 6%);
@@ -56,10 +66,12 @@
     --line: #2a2a2e;
     --tint: #1d1d20;
     --hover: rgb(242 242 244 / 8%);
-    --accent: #4c9aff;
+    --accent: #ff8142;
     --danger: #ff6961;
     --on-danger: #0b0b0c;
     --shadow: 0 24px 64px rgb(0 0 0 / 60%), 0 0 0 1px #2a2a2e;
+    --cast: 0 0 0;
+    --cast-strength: 0.6;
   }
 }
 
@@ -136,8 +148,11 @@ body {
     color 160ms ease;
 }
 
-.button:hover {
-  opacity: 0.86;
+/* A finger leaves no hover behind: the button would stay that way after a tap. */
+@media (hover: hover) {
+  .button:hover {
+    opacity: 0.86;
+  }
 }
 
 .button:active {
@@ -156,11 +171,13 @@ body {
   padding-inline: 14px;
 }
 
-.button.secondary:hover,
-.button.ghost:hover {
-  opacity: 1;
-  background: var(--hover);
-  color: var(--fg);
+@media (hover: hover) {
+  .button.secondary:hover,
+  .button.ghost:hover {
+    opacity: 1;
+    background: var(--hover);
+    color: var(--fg);
+  }
 }
 
 .button.danger {
@@ -248,9 +265,6 @@ body {
      even when the hint wraps onto a second line. */
   flex: 1 1 0px;
   padding: 24px var(--column-inline) 0;
-  /* Trailing space so the last line is never hidden behind the footer or the
-     software keyboard (spec §4.2). */
-  padding-bottom: calc(var(--footer-height) + env(safe-area-inset-bottom, 0px) + 40vh);
   outline: none;
   overflow-anchor: none;
 }
@@ -258,6 +272,9 @@ body {
 .editor .ProseMirror {
   outline: none;
   min-height: 100%;
+  /* Trailing space so the last line is never hidden behind the footer or the
+     software keyboard (spec §4.2). Part of the surface: a tap there writes. */
+  padding-bottom: calc(var(--footer-height) + env(safe-area-inset-bottom, 0px) + 40vh);
   white-space: pre-wrap;
   word-break: break-word;
   caret-color: var(--fg);
@@ -361,16 +378,58 @@ body {
   display: none;
 }
 
+/* 「再ログインが必要です」 is also the way to it. */
+.sync-status-action {
+  min-height: 44px;
+  padding: 0 4px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-wrap: balance;
+  cursor: pointer;
+}
+
+/*
+ * It is never squeezed by what stands next to it: the name of the sheet gives
+ * way first, and where that is not enough (320 px, large text) the message
+ * takes a line of its own beside 「…」, whose 44px it keeps free.
+ */
+.controls:has(.sync-status-action) {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: 0;
+}
+
+.controls:has(.sync-status-action) .sheet-home {
+  flex: 99 0 auto;
+}
+
+.controls:has(.sync-status-action) .sheet-home-name {
+  flex: 1 1 auto;
+  width: 1em;
+  text-align: start;
+}
+
+.controls:has(.sync-status-action) .sync-status {
+  flex: 1 1 auto;
+  max-width: 100%;
+  padding-inline-end: 44px;
+}
+
+.controls:has(.sync-status-action) #more-button {
+  margin-inline-start: -44px;
+}
+
 .sync-status[data-state="saving"]::before {
   animation: pulse 1s ease-in-out infinite;
 }
 
 .sync-status[data-state="saved"] {
   animation: fade-in 240ms var(--ease-out) both;
-}
-
-.sync-status[data-state="saved"]::before {
-  background: var(--accent);
 }
 
 .sync-status[data-state="local-only"]::before,
@@ -437,8 +496,8 @@ body {
   color: var(--danger);
   cursor: pointer;
   font: inherit;
-  padding: 4px 10px;
-  min-height: 32px;
+  padding: 4px 12px;
+  min-height: 44px;
 }
 
 /* ------------------------------------------------------------------ */
@@ -516,8 +575,8 @@ body {
 .coach-ok {
   display: block;
   margin: 8px 0 0 auto;
-  min-height: 32px;
-  padding: 4px 14px;
+  min-height: 44px;
+  padding: 4px 18px;
   border: none;
   border-radius: 999px;
   background: var(--bg);
@@ -532,95 +591,59 @@ body {
 /* Gate                                                                */
 /* ------------------------------------------------------------------ */
 
-/* A fixed layer: when the editor opens it fades out on top of it. */
-.gate {
+/* A fixed layer: when the editor opens, its cloth lifts away on top of it. */
+.gate,
+.intro {
   position: fixed;
   inset: 0;
   z-index: 20;
-  display: flex;
-  padding: max(24px, env(safe-area-inset-top)) var(--pad-inline) max(24px, env(safe-area-inset-bottom));
+  overflow: hidden auto;
   background: var(--bg);
-  overflow-y: auto;
 }
 
-.gate.is-leaving {
-  animation: gate-leave 320ms var(--ease-out) forwards;
+.gate.is-leaving,
+.intro.is-leaving {
+  overflow: hidden;
+  background: none;
   pointer-events: none;
 }
 
+/* `txt.` at the top, the words and buttons down where a thumb reaches them. */
 .gate-card {
-  width: min(520px, 100%);
-  /* `margin: auto` centres without cutting off the top when content overflows. */
-  margin: auto;
+  flex: 1;
   display: flex;
   flex-direction: column;
   gap: 16px;
 }
 
-.gate-card > * {
-  animation: rise-in 520ms var(--ease-out) both;
+/* Until it is known who is there, the cloth says nothing but its name. */
+.gate.is-booting .gate-card > :not(.wordmark, .gate-footnote) {
+  visibility: hidden;
 }
 
-.gate-card > .wordmark {
-  animation: none;
+/* …unless that takes long: then the status line says so. */
+.gate.is-booting .gate-footnote {
+  animation: fade-in 130ms ease-out 1200ms backwards;
 }
 
-.gate-card > .gate-title {
-  animation-delay: 120ms;
+.gate:not(.is-booting) .gate-card > :not(.wordmark) {
+  animation: fade-in 130ms ease-out backwards;
 }
 
-.gate-card > .gate-body {
-  animation-delay: 200ms;
+.gate.is-waiting :is(.gate-actions, .gate-details) {
+  opacity: 0.45;
 }
 
-.gate-card > .gate-actions {
-  animation-delay: 280ms;
-}
-
-.gate-card > .gate-details,
-.gate-card > .gate-footnote {
-  animation-delay: 360ms;
-}
-
-/* Wordmark: "txt" types in, the blue period lands, the caret keeps blinking. */
+/* A drawing, bent by the folds it is printed on: one that text zoom does not
+   enlarge, so the buttons stay near. */
 .wordmark {
-  display: flex;
-  align-items: baseline;
-  margin: 0 0 12px;
-  color: var(--fg);
-  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
-  font-size: clamp(76px, 24vw, 132px);
-  font-weight: 800;
-  line-height: 0.9;
-  user-select: none;
+  margin-bottom: 24px;
 }
 
-/* `flex: none`: the parts must never shrink (an empty caret would collapse). */
-.wordmark-text,
-.wordmark-dot,
-.wordmark-caret {
-  flex: none;
-}
-
-.wordmark-text {
-  display: inline-block;
-  animation: type-in 480ms steps(3, jump-end) 150ms both;
-}
-
-.wordmark-dot {
-  display: inline-block;
-  margin-left: -0.08em;
-  color: var(--accent);
-  animation: dot-drop 560ms var(--ease-spring) 660ms both;
-}
-
-.wordmark-caret {
-  display: inline-block;
-  width: 0.09em;
-  height: 0.72em;
-  margin-left: 0.04em;
-  background: var(--fg);
-  animation: caret-blink 1.06s steps(1) infinite;
+.wordmark svg {
+  display: block;
+  width: calc(clamp(76px, min(30vw, 25svh), 210px) * 2.18);
+  fill: currentColor;
 }
 
 /* Break Japanese headings between phrases, not mid-word (outside the editor). */
@@ -635,7 +658,8 @@ body {
 }
 
 .gate-title {
-  margin: 0;
+  margin: auto 0 0;
+  outline: none; /* gets the focus from the app, never from a person */
   font-size: clamp(20px, 5.4vw, 26px);
   font-weight: 700;
   line-height: 1.45;
@@ -643,8 +667,8 @@ body {
 
 .gate-body {
   margin: 0;
-  color: var(--muted);
-  font-size: 14px;
+  font-size: 15px;
+  font-weight: 500;
   line-height: 1.75;
 }
 
@@ -656,20 +680,20 @@ body {
 }
 
 .gate-details {
-  border-top: 1px solid var(--line);
-  padding-top: 12px;
-  font-size: 14px;
+  scroll-margin-block: 40px;
+  border-top: 2px dashed rgb(23 10 3 / 45%); /* a stitch */
+  padding-top: 8px;
+  font-size: 15px;
 }
 
 .gate-details summary {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  min-height: 36px;
-  color: var(--muted);
+  min-height: 44px;
+  font-weight: 600;
   cursor: pointer;
   list-style: none;
-  border-radius: 6px;
 }
 
 .gate-details summary::-webkit-details-marker {
@@ -690,10 +714,6 @@ body {
   transform: rotate(45deg);
 }
 
-.gate-details summary:hover {
-  color: var(--fg);
-}
-
 .field {
   display: flex;
   flex-direction: column;
@@ -703,29 +723,45 @@ body {
 
 .field textarea {
   font: inherit;
-  font-size: 13px;
+  font-size: 16px; /* less makes iOS zoom in */
   padding: 12px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: transparent;
+  border: 2px solid var(--line);
+  border-radius: 0;
+  background: var(--bg);
   color: var(--fg);
   resize: vertical;
-  transition: border-color 160ms ease;
 }
 
 .field textarea:focus {
-  outline: none;
-  border-color: var(--accent);
+  outline: 2px solid var(--accent);
 }
 
 .gate-footnote {
   margin: 0;
-  font-size: 13px;
-  color: var(--muted);
-  min-height: 1.2em;
+  font-size: 14px;
+  font-weight: 600;
+  min-height: 1.6em;
+  scroll-margin-block: 40px;
 }
 
-.gate-footnote[data-state="error"] {
+/* Where a software keyboard will come up, the opened field goes to the top of
+   the screen: a block taller than the screen is brought into view by its upper
+   edge, and there has to be room below to scroll that far. */
+@media (max-width: 599px), (pointer: coarse) {
+  .gate-details {
+    scroll-margin-block: env(safe-area-inset-top, 0px) 100vh;
+  }
+
+  .gate-details[open] ~ .gate-footnote {
+    margin-bottom: max(0px, 100svh - 370px);
+  }
+}
+
+/* Red is too weak on the cloth: errors are on a piece of paper. */
+.gate-footnote[data-state="error"]:not(:empty) {
+  place-self: start;
+  padding: 8px 12px;
+  background: var(--paper);
   color: var(--danger);
 }
 
@@ -734,31 +770,22 @@ body {
 /* ------------------------------------------------------------------ */
 
 .intro {
-  position: fixed;
-  inset: 0;
   z-index: 30;
-  display: flex;
-  flex-direction: column;
-  padding: max(12px, env(safe-area-inset-top)) var(--pad-inline) max(20px, env(safe-area-inset-bottom));
-  background: var(--bg);
-  color: var(--fg);
-  overflow-y: auto;
 }
 
+/* Over the open page: it stays in sight below the hem. */
+.intro.is-falling {
+  background: none;
+}
+
+/* Before registration the cloth of the gate is already there: only the print changes. */
 .intro.is-entering {
-  animation: fade-in 260ms var(--ease-out) both;
+  animation: fade-in 130ms ease-out both;
 }
 
-.intro.is-leaving {
-  animation: fade-out 220ms ease-in forwards;
+.intro.is-fading {
+  animation: fade-out 130ms ease-in forwards;
   pointer-events: none;
-}
-
-.intro-top,
-.intro-stage,
-.intro-nav {
-  width: min(560px, 100%);
-  margin-inline: auto;
 }
 
 .intro-top {
@@ -769,9 +796,19 @@ body {
 }
 
 .intro-progress {
-  color: var(--muted);
-  font-size: 13px;
+  font-size: 14px;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
+}
+
+/* The words of the buttons without a box line up with the edges of the column. */
+.intro-top .button {
+  margin-right: -16px;
+}
+
+.intro-nav .button.ghost {
+  min-width: 0;
+  margin-left: -18px;
 }
 
 .intro-stage {
@@ -806,20 +843,24 @@ body {
 .intro-body {
   margin: 0;
   max-width: 32em;
-  color: var(--muted);
   font-size: 15px;
+  font-weight: 500;
   line-height: 1.8;
+  min-height: 5.4em; /* three lines: the title stays in place from slide to slide */
 }
 
 .intro-nav {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px;
 }
 
 .intro-nav .button {
-  min-width: 112px;
+  min-width: 96px;
+  padding-inline: 16px;
+  white-space: nowrap;
 }
 
 .intro-dots {
@@ -830,8 +871,7 @@ body {
 .intro-dots span {
   width: 6px;
   height: 6px;
-  border-radius: 3px;
-  background: var(--line);
+  background: rgb(23 10 3 / 40%);
   transition:
     width 280ms var(--ease-out),
     background-color 280ms ease;
@@ -845,8 +885,9 @@ body {
 /* Slide art: typographic, built from text and a few shapes. */
 .intro-art {
   display: flex;
-  align-items: center;
-  min-height: 136px;
+  align-items: flex-end;
+  min-height: 146px;
+  margin-bottom: 14px;
 }
 
 .art {
@@ -863,8 +904,6 @@ body {
   gap: 4px;
   width: min(280px, 100%);
   padding: 18px 20px;
-  border: 1px solid var(--line);
-  border-radius: 16px;
   background: var(--surface);
   animation: rise-in 420ms var(--ease-out) both;
 }
@@ -872,7 +911,7 @@ body {
 .art-line {
   display: block;
   width: max-content;
-  animation: type-in 700ms steps(7, jump-end) both;
+  animation: type-in 700ms steps(7, jump-end) backwards; /* `both` keeps the last letter hidden in WebKit */
 }
 
 .art-line.l1 {
@@ -893,13 +932,14 @@ body {
   width: 2px;
   height: 1.1em;
   margin-top: 2px;
-  background: var(--accent);
+  background: var(--cloth);
   animation: caret-blink 1s steps(1) infinite;
 }
 
 .art-password {
   position: relative;
-  color: var(--muted);
+  padding: 0 14px;
+  background: var(--paper);
   font-size: 28px;
   letter-spacing: 0.12em;
   animation: password-out 1500ms ease both;
@@ -908,11 +948,11 @@ body {
 .art-password::after {
   content: "";
   position: absolute;
-  left: -4px;
-  right: -4px;
-  top: 52%;
+  left: 6px;
+  right: 6px;
+  top: calc(50% + 2px);
   height: 2px;
-  background: var(--danger);
+  background: var(--ink);
   transform: scaleX(0);
   transform-origin: left;
   animation: strike 380ms var(--ease-out) 500ms both;
@@ -923,7 +963,6 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 18px;
 }
 
 .art-key {
@@ -942,12 +981,11 @@ body {
 .art-plain,
 .art-cipher {
   padding: 10px 14px;
-  border-radius: 12px;
   font-size: 16px;
 }
 
 .art-plain {
-  border: 1px solid var(--line);
+  background: var(--paper);
   animation: rise-in 400ms var(--ease-out) both;
 }
 
@@ -971,7 +1009,6 @@ body {
 
 .art-key-box {
   padding: 12px 16px;
-  border-radius: 12px;
   background: var(--tint);
   animation: rise-in 400ms var(--ease-out) both;
 }
@@ -980,13 +1017,13 @@ body {
   display: inline-block;
   font-family: inherit;
   font-size: 15px;
-  animation: type-in 1100ms steps(14, jump-end) 250ms both;
+  animation: type-in 1100ms steps(14, jump-end) 250ms backwards;
 }
 
 .art-copy {
   width: 48px;
   height: 48px;
-  border: 1px solid var(--line);
+  border: 2px solid var(--line);
   color: var(--fg);
   animation: pop-in 520ms var(--ease-spring) 1400ms both;
 }
@@ -994,6 +1031,96 @@ body {
 .art-copy .icon {
   width: 22px;
   height: 22px;
+}
+
+/* ------------------------------------------------------------------ */
+/* The entrance on short screens: the buttons stay in sight             */
+/* ------------------------------------------------------------------ */
+
+@media (max-height: 640px) {
+  /* Closer together, so that the hem is still on the screen. */
+  .gate > .hanging {
+    padding-block: calc(env(safe-area-inset-top, 0px) + 24px) 52px;
+  }
+
+  .gate-card {
+    gap: 10px;
+  }
+
+  .wordmark {
+    margin-bottom: 0;
+  }
+
+  .gate-title {
+    line-height: 1.35;
+  }
+
+  .gate-body {
+    line-height: 1.6;
+  }
+
+  .gate-actions {
+    margin-top: 0;
+  }
+
+  .intro > .hanging {
+    min-height: 100%;
+  }
+
+  .intro-stage {
+    padding-block: 12px;
+  }
+
+  .intro-art {
+    min-height: 100px;
+    margin-bottom: 0;
+  }
+}
+
+/* 「4 / 4」 above says the same, and the buttons need the width. */
+@media (max-width: 370px) {
+  .intro-dots {
+    display: none;
+  }
+}
+
+/* A phone on its side, or a zoomed page: two columns. */
+@media (max-height: 480px) and (min-width: 600px) {
+  .hanging {
+    --column: 760px;
+  }
+
+  .gate-card,
+  .intro-stage {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-content: center;
+    column-gap: 40px;
+  }
+
+  .gate-card > :not(.wordmark) {
+    grid-column: 2;
+  }
+
+  .wordmark {
+    grid-row: 1 / span 6;
+  }
+
+  .intro-stage {
+    grid-template-rows: auto 1fr;
+    row-gap: 12px;
+    padding-block: 8px;
+  }
+
+  .intro-art {
+    grid-row: 1 / span 2;
+    align-items: center;
+    min-height: 0;
+  }
+
+  .intro-title {
+    font-size: 40px;
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -1142,6 +1269,8 @@ body {
 
 .recovery-tools .button {
   flex: 1 1 140px;
+  padding-inline: 8px;
+  min-height: 44px;
 }
 
 /* 「その他」: a list of rows, bottom sheet on narrow screens (§4.6). */
@@ -1523,27 +1652,9 @@ body {
   }
 }
 
-@keyframes dot-drop {
-  from {
-    opacity: 0;
-    transform: translateY(-0.6em) scale(0.5);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-
 @keyframes caret-blink {
   50% {
     opacity: 0;
-  }
-}
-
-@keyframes gate-leave {
-  to {
-    opacity: 0;
-    transform: scale(1.015);
   }
 }
 
@@ -1575,12 +1686,11 @@ body {
 }
 
 @keyframes password-out {
-  0%,
   55% {
-    opacity: 1;
+    color: var(--ink);
   }
   100% {
-    opacity: 0.3;
+    color: rgb(23 10 3 / 55%);
   }
 }
 
@@ -1660,6 +1770,14 @@ body {
   ::backdrop {
     transition-duration: 0.01ms !important;
     transition-delay: 0ms !important;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .controls,
+  .archives-header {
+    background: var(--bg);
+    backdrop-filter: none;
   }
 }
 

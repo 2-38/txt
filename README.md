@@ -111,7 +111,7 @@ Implemented (spec §16 phases 1–3, plus i18n in 1.4):
 - **Web foundation**: registration, recovery, sessions, encrypted documents, the shared document model, CAS, encrypted drafts (IndexedDB)
 - **Web complete**: attachments, conflicts, cleanup, security, public surface
 - **Browsers**: responsive mobile UI, Apple-device WebAuthn/PRF, encrypted-media Service Worker, Apple touch icon
-- **Onboarding & look**: a four-slide intro from "Get started", one-time hints after registration, an empty-state hint, the "type" visual basis, a centered 720px column on wide screens, animation that never moves the editing surface, `prefers-reduced-motion` support
+- **Onboarding & look**: a four-slide intro from "Get started", one-time hints after registration, an empty-state hint, an orange cloth that hangs at the entrance and lifts when the sheet opens, a centered 720px column on wide screens, animation that never moves the editing surface, `prefers-reduced-motion` support
 - **Sharing & search**: OGP / `summary_large_image` share cards (generated with `npm run brand:images`), search indexing allowed with `robots.txt`, and **More → Share txt** (shares the app URL only, never the sheet)
 - **i18n**: Japanese/English UI with browser-language detection and a manual switch (spec §4.7)
 

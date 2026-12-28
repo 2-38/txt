@@ -4,8 +4,9 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
-    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#0b0b0c" media="(prefers-color-scheme: dark)" />
+    <!-- The colour of the cloth while it hangs; `data-paper` once the page is open (cloth.ts). -->
+    <meta name="theme-color" content="#ff5f0f" data-paper="#ffffff" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#ff5f0f" data-paper="#0b0b0c" media="(prefers-color-scheme: dark)" />
     <!-- The title stays fixed (spec §4.2); share wording lives in og:title. -->
     <title>txt</title>
     <meta
@@ -58,7 +59,7 @@
       -->
       <p id="empty-hint" class="empty-hint" aria-hidden="true" hidden>ここから書く。自動で保存されます。</p>
 
-      <div id="editor-host" class="editor" role="textbox" aria-multiline="true" aria-label="テキスト"></div>
+      <div id="editor-host" class="editor"></div>
 
       <div id="attach-progress" class="attach-progress" hidden aria-live="polite"></div>
 
@@ -114,48 +115,58 @@
 
     <!--
       Gate screens: 未登録/未認証, 鍵なし, PRF未対応, ロック中など (§4.6). The gate is
-      a fixed layer: when the editor opens it fades out on top of it, so the
-      editing surface itself is never animated (§4.2).
+      a fixed layer: when the editor opens, its cloth lifts away on top of it, so
+      the editing surface itself is never animated (§4.2). Until the app knows
+      who is there (`is-booting`), only the wordmark shows.
     -->
-    <section id="gate" class="gate">
-      <div class="gate-card">
-        <div class="wordmark" aria-hidden="true">
-          <span class="wordmark-text">txt</span><span class="wordmark-dot">.</span><span class="wordmark-caret"></span>
+    <section id="gate" class="gate is-booting">
+      <div class="cloth-top" aria-hidden="true"></div>
+      <div class="hanging">
+        <div class="cloth-shadow" aria-hidden="true"></div>
+        <div class="cloth" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+        <div class="gate-card">
+          <!-- `txt.`, drawn as it lies on the folds of the cloth. -->
+          <div class="wordmark" aria-hidden="true"><svg viewBox="1 -74 218 78" focusable="false"><path d="M15.5-70.6q8.5-1.5 16.5-2.9q.3 9.2 .6 18.4q10.5-1.9 20-2.1q.3 6.5 .6 13q-9.6 .4-20.2 2.3q.3 10.3 .6 20.5q.2 8.1 8.6 6.7q6.2-1 12.1-1.4q.2 6.6 .5 13.2q-8.4 .7-17.5 2.4q-20 3.5-20.5-15.6q-.3-11.4-.5-22.9q-7.5 1.1-14.8 1.6q-.1-6.6-.3-13.1q7.3-.6 14.7-1.8q-.2-9.1-.4-18.3zM61.5-56.8q8 .8 16 2.5q5 9.3 10.2 18.5q4.4-7.4 9.2-15.3q8.3 .7 17.3 .4q-9.4 13.7-17.6 25.7q9.8 14.7 20.3 28.4q-9.1 0-17.5-1.2q-5.6-9.6-11.1-19.2q-4.7 7.7-9.2 15.5q-7.9-1.5-16.1-1.7q8.4-13.4 16.4-24.9q-8.9-14.7-17.9-28.7zM135.5-70.1q8.5-.5 16.5-.8q.3 9 .6 18.1q10.5-.4 20-.5q.3 6.5 .6 13q-9.6 .1-20.2 .5q.3 10.1 .6 20.1q.2 8.1 8.6 7.8q6.2-.2 12.1-.3q.2 6.5 .5 13q-8.4 .1-17.5 .5q-20 1.2-20.5-17.4q-.3-11.4-.5-22.7q-7.5 .5-14.8 .9q-.1-6.5-.3-13.1q7.3-.4 14.7-.9q-.2-9.1-.4-18.2zM200-19q8.4-.8 17.2-1.4q.4 9.3 .8 18.7q-8.8 .6-17.1 1.3q-.4-9.3-.9-18.6z" /></svg></div>
+          <h1 class="gate-title" id="gate-title" tabindex="-1">メールアドレスなしで、1枚のテキストを。</h1>
+          <p class="gate-body" id="gate-body">
+            パスキーで暗号化された、あなた専用の1枚です。本文と添付は端末で暗号化され、
+            サーバーには暗号文だけが保存されます。
+          </p>
+          <div class="gate-actions" id="gate-actions"></div>
+          <details class="gate-details" id="gate-details" hidden>
+            <summary>復旧キーで開く</summary>
+            <label class="field">
+              <span>復旧キー</span>
+              <textarea id="recovery-input" rows="3" translate="no" writingsuggestions="false" autocorrect="off" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+            </label>
+            <button id="recovery-submit" class="button secondary" type="button">復旧キーを使う</button>
+          </details>
+          <p class="gate-footnote" id="gate-footnote" role="status"></p>
         </div>
-        <h1 class="gate-title" id="gate-title">メールアドレスなしで、1枚のテキストを。</h1>
-        <p class="gate-body" id="gate-body">
-          パスキーで暗号化された、あなた専用の1枚です。本文と添付は端末で暗号化され、
-          サーバーには暗号文だけが保存されます。
-        </p>
-        <div class="gate-actions" id="gate-actions"></div>
-        <details class="gate-details" id="gate-details" hidden>
-          <summary>復旧キーで開く</summary>
-          <label class="field">
-            <span>復旧キー</span>
-            <textarea id="recovery-input" rows="3" translate="no" writingsuggestions="false" autocorrect="off" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
-          </label>
-          <button id="recovery-submit" class="button secondary" type="button">復旧キーを使う</button>
-        </details>
-        <p class="gate-footnote" id="gate-footnote" role="status"></p>
       </div>
     </section>
 
     <!-- Intro slides (§4.6 紹介): before registration and from 「その他」→「使い方」. -->
     <section id="intro" class="intro" role="dialog" aria-modal="true" aria-labelledby="intro-title" hidden>
-      <header class="intro-top">
-        <span id="intro-progress" class="intro-progress"></span>
-        <button id="intro-skip" class="button ghost compact" type="button">スキップ</button>
-      </header>
-      <div id="intro-stage" class="intro-stage" aria-live="polite">
-        <div id="intro-art" class="intro-art" aria-hidden="true"></div>
-        <h2 id="intro-title" class="intro-title" tabindex="-1"></h2>
-        <p id="intro-body" class="intro-body"></p>
+      <div class="cloth-top" aria-hidden="true"></div>
+      <div class="hanging">
+        <div class="cloth-shadow" aria-hidden="true"></div>
+        <div class="cloth" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+        <header class="intro-top">
+          <span id="intro-progress" class="intro-progress"></span>
+          <button id="intro-skip" class="button ghost compact" type="button">スキップ</button>
+        </header>
+        <div id="intro-stage" class="intro-stage" aria-live="polite">
+          <div id="intro-art" class="intro-art" aria-hidden="true"></div>
+          <h2 id="intro-title" class="intro-title" tabindex="-1"></h2>
+          <p id="intro-body" class="intro-body"></p>
+        </div>
+        <footer class="intro-nav">
+          <button id="intro-back" class="button ghost" type="button"></button>
+          <div id="intro-dots" class="intro-dots" aria-hidden="true"></div>
+          <button id="intro-next" class="button" type="button"></button>
+        </footer>
       </div>
-      <footer class="intro-nav">
-        <button id="intro-back" class="button ghost" type="button"></button>
-        <div id="intro-dots" class="intro-dots" aria-hidden="true"></div>
-        <button id="intro-next" class="button" type="button"></button>
-      </footer>
     </section>
 
     <!-- 過去のバックアップ一覧・読み取り専用閲覧 (§4.6) -->

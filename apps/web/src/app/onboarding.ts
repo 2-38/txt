@@ -4,9 +4,11 @@
  * Renders the pure state from `onboarding-state.ts` into the static `#intro`
  * layer. The intro is a separate full-screen layer: it covers the gate before
  * registration and the editor when replayed from 「その他」, and it never touches
- * the editing surface (spec §4.2).
+ * the editing surface (spec §4.2). Before registration only the print on the
+ * cloth changes; over the open page its cloth falls and lifts again.
  */
 
+import { hangCloth, liftCloth } from "./cloth.ts";
 import { icon } from "./icons.ts";
 import { t } from "./i18n.ts";
 import { cancelExit, playExit, prefersReducedMotion, replayEnter } from "./motion.ts";
@@ -105,8 +107,12 @@ export function runIntro(mode: IntroMode, options: { behind: HTMLElement[] }): P
       options.behind.forEach((element, index) => {
         element.inert = previousInert[index] ?? false;
       });
-      root.inert = true;
-      void playExit(root, "is-leaving");
+      if (mode === "replay") {
+        liftCloth(root);
+      } else {
+        root.inert = true;
+        void playExit(root, "is-fading");
+      }
       resolve(outcome);
     };
 
@@ -139,10 +145,15 @@ export function runIntro(mode: IntroMode, options: { behind: HTMLElement[] }): P
     options.behind.forEach((element) => {
       element.inert = true;
     });
-    cancelExit(root);
-    root.inert = false;
-    root.hidden = false;
-    replayEnter(root, "is-entering");
+    if (mode === "replay") {
+      hangCloth(root, true);
+    } else {
+      cancelExit(root);
+      root.classList.remove("is-falling");
+      root.inert = false;
+      root.hidden = false;
+      replayEnter(root, "is-entering");
+    }
     render(null);
     // Focus the heading first so a screen reader starts with the slide title.
     title.focus({ preventScroll: true });
