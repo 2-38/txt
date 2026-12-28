@@ -7,11 +7,11 @@
     "build": "node build.mjs"
   },
   "dependencies": {
-    "prosemirror-commands": "^1.7.2",
+    "prosemirror-commands": "^1.7.3",
     "prosemirror-history": "^1.5.2",
     "prosemirror-keymap": "^1.2.3",
-    "prosemirror-model": "^1.25.13",
+    "prosemirror-model": "^1.26.0",
     "prosemirror-state": "^1.4.4",
-    "prosemirror-view": "1.44.4"
+    "prosemirror-view": "1.45.0"
   }
 }
