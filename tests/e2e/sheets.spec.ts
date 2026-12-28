@@ -35,6 +35,14 @@ async function selectSheet(page: Page, heading: string) {
   await page.getByRole("button", { name: heading, exact: true }).click();
 }
 
+function nextSheetSave(page: Page) {
+  return page.waitForResponse((response) => {
+    const path = new URL(response.url()).pathname;
+    return /^\/api\/v1\/sheets\/[^/]+$/.test(path) && response.request().method() === "PUT"
+      && response.status() === 200;
+  });
+}
+
 async function attach(page: Page, name: string) {
   await editor(page).press("Control+End");
   await page.locator("#file-input").setInputFiles({ name, mimeType: "image/png", buffer: PNG });
@@ -194,9 +202,10 @@ test("CLI text imports through the owner, and separate share sessions respect vi
   await page.getByRole("button", { name: "取り込む", exact: true }).click();
   await expect(editor(page)).toContainText("遠足の持ち物");
   await attach(page, "trip-map.png");
+  const audioSaved = nextSheetSave(page);
   await page.locator("#file-input").setInputFiles({ name: "sample.wav", mimeType: "audio/wav", buffer: sampleWav() });
   await expect(page.locator("#editor-host audio")).toBeVisible();
-  await expect(page.locator("#sync-status")).toHaveText("同期済み");
+  await audioSaved;
 
   const readUrl = await publish(page, "閲覧用");
   const editUrl = await publish(page, "共同編集用");
@@ -264,10 +273,11 @@ test("CLI text imports through the owner, and separate share sessions respect vi
     await guest.keyboard.press("End");
     await guest.keyboard.insertText("ゲストの追記");
     await held;
+    const ownerSaved = nextSheetSave(page);
     await editor(page).click();
     await page.keyboard.press("End");
     await page.keyboard.insertText("所有者の追記");
-    await expect(page.locator("#sync-status")).toHaveText("同期済み");
+    await ownerSaved;
     allowPut();
     await expect(guest.locator("#dialog")).toContainText("ゲストの追記");
     await expect(guest.locator("#dialog")).toContainText("所有者の追記");
