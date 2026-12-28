@@ -14,7 +14,7 @@ import type { ShareMode } from "../../../../packages/protocol/src/sheet-share.ts
 import type { AppBindings, AppContext } from "../context.ts";
 import { requireAuth } from "../context.ts";
 import { assertWriteRequestAllowed, touchSession } from "../auth/sessions.ts";
-import { badRequest, conflict, notFound, preconditionRequired, scopeRequired, unprocessable } from "../errors.ts";
+import { badRequest, conflict, notFound, preconditionFailed, preconditionRequired, scopeRequired, unprocessable } from "../errors.ts";
 import {
   applyDocumentUpdate,
   decodeBase64Url,
@@ -27,6 +27,7 @@ import {
   parseDocumentUpdate,
   UUID_RE,
 } from "../document/store.ts";
+import type { DocumentRow } from "../document/store.ts";
 import { nowMs, readBoundedBody, readJson } from "../util.ts";
 
 import { serveCipher } from "../media/store.ts";
@@ -84,7 +85,11 @@ async function getDocument(c: AppContext, sheetId?: string, shared?: AuthorizedS
   c.header("etag", etagFor(row));
   c.header("cache-control", "private, no-store");
   c.header("x-txt-document-id", row.id);
-  return c.json({
+  return c.json(documentResponse(row, references.results.map(({ media_id }) => media_id), shared?.mode));
+}
+
+function documentResponse(row: Omit<DocumentRow, "last_payload_hash32">, referencedMediaIds: string[], mode?: ShareMode) {
+  return {
     accountId: row.account_id,
     documentId: row.id,
     syncEpoch: row.sync_epoch,
@@ -95,12 +100,10 @@ async function getDocument(c: AppContext, sheetId?: string, shared?: AuthorizedS
     mutationId: row.mutation_id,
     nonce: encodeBase64Url(row.nonce),
     ciphertext: encodeBase64Url(row.ciphertext),
-    referencedMediaIds: (references.results ?? []).map(
-      (row: { media_id: string }) => row.media_id,
-    ),
+    referencedMediaIds,
     updatedAt: row.updated_at,
-    ...(shared ? { shareMode: shared.mode } : {}),
-  });
+    ...(mode ? { shareMode: mode } : {}),
+  };
 }
 
 /**
@@ -109,7 +112,8 @@ async function getDocument(c: AppContext, sheetId?: string, shared?: AuthorizedS
  * 412/409/422 separation in `applyDocumentUpdate`.
  */
 async function applyDocumentPut(
-  c: AppContext, accountId: string, sheetId?: string, request = c.req.raw, editShareId?: string,
+  c: AppContext, accountId: string, sheetId?: string, request = c.req.raw, editShare?: { id: string; publicKey: ArrayBuffer },
+  restoreMutationId?: string,
 ) {
   const ifMatch = c.req.header("if-match");
   if (!ifMatch) throw preconditionRequired("If-Match is required");
@@ -134,7 +138,8 @@ async function applyDocumentPut(
     parsed,
     now,
     sheet: sheetId !== undefined,
-    editShareId,
+    editShare,
+    restoreMutationId,
   });
 
   const nextEtag = `"d-${row.id}-e-${row.sync_epoch}-r${result.revision}"`;
@@ -168,9 +173,11 @@ const MAX_SHEETS = 8;
 routes.get("/sheets", async (c) => {
   const { accountId } = await resolveDocumentReader(c, "");
   const rows = await c.env.DB.prepare(
-    `SELECT id, hidden FROM sheets WHERE account_id = ?1 ORDER BY created_at, id`,
-  ).bind(accountId).all<{ id: string; hidden: number }>();
-  return c.json({ sheets: rows.results.map(({ id, hidden }) => ({ id, hidden: hidden === 1 })), limit: MAX_SHEETS });
+    `SELECT s.id, s.hidden, r.id IS NOT NULL AS hasRecovery
+       FROM sheets s LEFT JOIN sheet_recovery r ON r.id = s.id
+      WHERE s.account_id = ?1 ORDER BY s.created_at, s.id`,
+  ).bind(accountId).all<{ id: string; hidden: number; hasRecovery: number }>();
+  return c.json({ sheets: rows.results.map(({ id, hidden, hasRecovery }) => ({ id, hidden: hidden === 1, hasRecovery: hasRecovery === 1 })), limit: MAX_SHEETS });
 });
 
 routes.post("/sheets/:id", async (c) => {
@@ -220,7 +227,7 @@ routes.patch("/sheets/:id", async (c) => {
   return c.json({ ok: true });
 });
 
-type AuthorizedShare = { accountId: string; sheetId: string; mode: ShareMode };
+type AuthorizedShare = { accountId: string; sheetId: string; mode: ShareMode; publicKey: ArrayBuffer };
 
 async function authorizeShare(c: AppContext, id: string): Promise<AuthorizedShare> {
   if (c.req.header("authorization") !== undefined) throw notFound("share not found");
@@ -228,9 +235,11 @@ async function authorizeShare(c: AppContext, id: string): Promise<AuthorizedShar
     `SELECT d.account_id AS accountId, s.sheet_id AS sheetId, s.mode, s.public_key
        FROM sheet_shares s JOIN sheets d ON s.sheet_id = d.id JOIN accounts a ON a.id = d.account_id
       WHERE s.id = ?1 AND a.status = 'active'`,
-  ).bind(id).first<AuthorizedShare & { public_key: ArrayBuffer }>();
-  if (!row || !await verifyShareRequest(c.req.raw, new Uint8Array(row.public_key).buffer, nowMs())) throw notFound("share not found");
-  return row;
+  ).bind(id).first<Omit<AuthorizedShare, "publicKey"> & { public_key: ArrayBuffer }>();
+  if (!row) throw notFound("share not found");
+  const publicKey = new Uint8Array(row.public_key).buffer;
+  if (!await verifyShareRequest(c.req.raw, publicKey, nowMs())) throw notFound("share not found");
+  return { accountId: row.accountId, sheetId: row.sheetId, mode: row.mode, publicKey };
 }
 
 routes.get("/sheets/:id/shares", async (c) => {
@@ -240,6 +249,38 @@ routes.get("/sheets/:id/shares", async (c) => {
   const rows = await c.env.DB.prepare("SELECT mode FROM sheet_shares WHERE sheet_id = ?1")
     .bind(sheet.id).all<{ mode: ShareMode }>();
   return c.json({ modes: rows.results.map(({ mode }) => mode) });
+});
+
+routes.get("/sheets/:id/recovery", async (c) => {
+  const sheetId = c.req.param("id");
+  const { accountId } = await resolveDocumentReader(c, sheetId);
+  const [rows, references] = await c.env.DB.batch([
+    c.env.DB.prepare(
+      `SELECT r.*, d.sync_epoch AS current_epoch, d.revision AS current_revision
+         FROM sheet_recovery r JOIN sheets d ON d.id = r.id
+        WHERE r.id = ?1 AND r.account_id = ?2`,
+    ).bind(sheetId, accountId),
+    c.env.DB.prepare(
+      `SELECT m.media_id FROM sheet_recovery_media m JOIN sheet_recovery r ON r.id = m.document_id
+        WHERE r.id = ?1 AND r.account_id = ?2 ORDER BY m.media_id`,
+    ).bind(sheetId, accountId),
+  ]);
+  const row = rows?.results[0] as (Omit<DocumentRow, "last_payload_hash32"> & {
+    current_epoch: number; current_revision: number;
+  }) | undefined;
+  if (!row) throw notFound("sheet recovery point not found");
+  return c.json({
+    document: documentResponse(row, ((references?.results ?? []) as { media_id: string }[]).map(({ media_id }) => media_id)),
+    currentEtag: etagFor({ id: row.id, sync_epoch: row.current_epoch, revision: row.current_revision }),
+    nextRevision: row.current_revision + 1,
+  });
+});
+
+routes.put("/sheets/:id/recovery", async (c) => {
+  const accountId = await activeWriter(c);
+  const mutation = c.req.header("x-txt-recovery-mutation");
+  if (!mutation || !UUID_RE.test(mutation)) throw unprocessable("recovery mutation required");
+  return applyDocumentPut(c, accountId, c.req.param("id"), c.req.raw, undefined, mutation);
 });
 
 routes.put("/sheets/:id/shares/:mode", async (c) => {
@@ -255,13 +296,55 @@ routes.put("/sheets/:id/shares/:mode", async (c) => {
   } catch {
     throw unprocessable("invalid share public key");
   }
-  const result = await c.env.DB.prepare(
+  const sheetId = c.req.param("id");
+  const verified = mode === "edit" ? await loadDocumentMeta(c.env, accountId, sheetId) : null;
+  if (mode === "edit") {
+    const etag = c.req.header("if-match");
+    if (!etag) throw preconditionRequired("verified sheet ETag is required");
+    if (!verified) throw notFound("sheet not found");
+    if (normalizeEtag(etag) !== etagFor(verified)) throw preconditionFailed("sheet changed");
+  }
+  const publish = c.env.DB.prepare(
     `INSERT INTO sheet_shares (id, sheet_id, mode, public_key)
      SELECT ?1, d.id, ?4, ?5 FROM sheets d JOIN accounts a ON a.id = d.account_id
       WHERE d.id = ?2 AND a.id = ?3 AND a.status = 'active'
+        AND (?6 IS NULL OR (d.revision = ?6 AND d.sync_epoch = ?7 AND NOT EXISTS (
+          SELECT 1 FROM sheet_media sm JOIN media m ON m.id = sm.media_id
+           WHERE sm.document_id = d.id AND (m.state <> 'ready' OR m.sheet_id IS NOT d.id)
+        )))
      ON CONFLICT(sheet_id, mode) DO UPDATE SET id = excluded.id, public_key = excluded.public_key`,
-  ).bind(id, c.req.param("id"), accountId, mode, key).run();
-  if (result.meta.changes !== 1) throw notFound("sheet not found");
+  ).bind(id, sheetId, accountId, mode, key, verified?.revision ?? null, verified?.sync_epoch ?? null);
+  if (verified) {
+    // Each checkpoint write is gated by the same revision and the newly
+    // published key. A concurrent edit invalidates the entire operation.
+    const guard = `EXISTS (SELECT 1 FROM sheets d JOIN accounts a ON a.id = d.account_id
+          JOIN sheet_shares s ON s.sheet_id = d.id
+         WHERE d.id = ?1 AND d.account_id = ?2 AND d.revision = ?3 AND d.sync_epoch = ?4
+           AND a.status = 'active' AND s.id = ?5 AND s.public_key = ?6 AND s.mode = 'edit')`;
+    const params = [sheetId, accountId, verified.revision, verified.sync_epoch, id, key];
+    const results = await c.env.DB.batch([
+      publish,
+      c.env.DB.prepare(
+        `UPDATE media SET unreferenced_at = ?7
+          WHERE id IN (SELECT media_id FROM sheet_recovery_media WHERE document_id = ?1)
+            AND id NOT IN (SELECT media_id FROM sheet_media WHERE document_id = ?1) AND ${guard}`,
+      ).bind(...params, nowMs()),
+      c.env.DB.prepare(`DELETE FROM sheet_recovery WHERE id = ?1 AND ${guard}`).bind(...params),
+      c.env.DB.prepare(
+        `INSERT INTO sheet_recovery
+         SELECT id, account_id, sync_epoch, revision, encrypted_revision, format_version, key_version,
+                mutation_id, nonce, ciphertext, updated_at
+           FROM sheets WHERE id = ?1 AND ${guard}`,
+      ).bind(...params),
+      c.env.DB.prepare(
+        `INSERT INTO sheet_recovery_media
+         SELECT document_id, media_id FROM sheet_media WHERE document_id = ?1 AND ${guard}`,
+      ).bind(...params),
+    ]);
+    if (results[0]?.meta.changes !== 1) throw preconditionFailed("sheet changed");
+  } else if ((await publish.run()).meta.changes !== 1) {
+    throw notFound("sheet not found");
+  }
   return c.json({ ok: true });
 });
 
@@ -288,7 +371,7 @@ routes.put("/shared-sheets/:id", async (c) => {
   const bytes = await readBoundedBody(c.req.raw, MAX_CIPHERTEXT_BYTES);
   if (await shareBodyDigest(bytes) !== c.req.header("x-txt-share-body")) throw scopeRequired();
   const signed = new Request(c.req.url, { method: "PUT", body: bytes, headers: c.req.raw.headers });
-  return applyDocumentPut(c, share.accountId, share.sheetId, signed, id);
+  return applyDocumentPut(c, share.accountId, share.sheetId, signed, { id, publicKey: share.publicKey });
 });
 
 routes.on(["GET", "HEAD"], "/shared-sheets/:id/media/:mediaId", async (c) => {

@@ -191,6 +191,10 @@ export async function uploadFile(options: {
     cryptoFormat: 1,
     chunkBytes: CHUNK_PLAIN_BYTES + 16,
   }, ...(options.sheetId === undefined ? [] : [options.sheetId]));
+  if (options.sheetId !== undefined && start.sheetId !== options.sheetId) {
+    await api.cancelUpload(start.mediaId).catch(() => undefined);
+    throw new Error(t("文書が更新されました。添付をやり直してください。"));
+  }
   options.onStarted(start.mediaId);
 
   const partCount = start.partCount;

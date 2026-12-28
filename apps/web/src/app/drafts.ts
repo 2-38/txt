@@ -127,11 +127,21 @@ export async function loadDraft(options: {
   documentId: string;
   keyVersion: number;
   sceneId?: string;
-}): Promise<{ documentJson: string; baseEtag: string | null; mutationId: string | null; savedAt: number; provisional: boolean } | null> {
+  sharedFallback?: boolean;
+}): Promise<{ sceneId: string; documentJson: string; baseEtag: string | null; mutationId: string | null; savedAt: number; provisional: boolean } | null> {
   const database = await openDatabase();
-  const record = await tx<DraftRecord | undefined>(database, "readonly", (store) =>
-    store.get([options.accountId, options.documentId, options.sceneId ?? tabId()]),
+  const sceneId = options.sceneId ?? tabId();
+  let record = await tx<DraftRecord | undefined>(database, "readonly", (store) =>
+    store.get([options.accountId, options.documentId, sceneId]),
   );
+  if (!record && options.sharedFallback) {
+    const scope = IDBKeyRange.bound(
+      [options.accountId, options.documentId, "shared:"],
+      [options.accountId, options.documentId, "shared:\uffff"],
+    );
+    const candidates = await tx<DraftRecord[]>(database, "readonly", (store) => store.getAll(scope));
+    record = candidates.sort((a, b) => b.savedAt - a.savedAt)[0];
+  }
   database.close();
   if (!record) return null;
   const draftKey = await deriveDraftKey(
@@ -150,6 +160,7 @@ export async function loadDraft(options: {
       aad,
     );
     return {
+      sceneId: record.tabId,
       documentJson: new TextDecoder().decode(plaintext),
       baseEtag: record.baseEtag,
       mutationId: record.mutationId,
@@ -159,11 +170,9 @@ export async function loadDraft(options: {
   } catch {
     // A draft that cannot be decrypted is discarded rather than silently
     // treated as an empty document (spec §6.3).
-    await clearDraft({
-      accountId: options.accountId,
-      documentId: options.documentId,
-      sceneId: options.sceneId,
-    });
+    if (record.tabId === sceneId) {
+      await clearDraft({ accountId: options.accountId, documentId: options.documentId, sceneId });
+    }
     return null;
   }
 }

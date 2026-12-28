@@ -374,7 +374,7 @@ class ApiClient {
   }
 
   sheets() {
-    return this.request<{ sheets: Array<{ id: string; hidden: boolean }>; limit: number }>("/api/v1/sheets");
+    return this.request<{ sheets: Array<{ id: string; hidden: boolean; hasRecovery: boolean }>; limit: number }>("/api/v1/sheets");
   }
 
   createSheet(id: string, payload: Record<string, unknown>) {
@@ -389,8 +389,20 @@ class ApiClient {
     return this.request<{ modes: ShareMode[] }>(`${this.documentPath(id)}/shares`);
   }
 
-  publishShare(id: string, mode: ShareMode, key: { id: string; publicKey: string }) {
-    return this.request<{ ok: boolean }>(`${this.documentPath(id)}/shares/${mode}`, { method: "PUT", json: key });
+  publishShare(id: string, mode: ShareMode, key: { id: string; publicKey: string }, etag?: string) {
+    return this.request<{ ok: boolean }>(`${this.documentPath(id)}/shares/${mode}`, { method: "PUT", json: key, headers: etag ? { "if-match": etag } : undefined });
+  }
+
+  sheetRecovery(id: string) {
+    return this.request<{ document: DocumentResponse; currentEtag: string; nextRevision: number }>(
+      `${this.documentPath(id)}/recovery`,
+    );
+  }
+
+  restoreSheet(id: string, etag: string, sourceMutationId: string, payload: Record<string, unknown>) {
+    return this.request<{ etag: string; revision: number }>(`${this.documentPath(id)}/recovery`, {
+      method: "PUT", json: payload, headers: { "if-match": etag, "x-txt-recovery-mutation": sourceMutationId },
+    });
   }
 
   revokeShare(id: string, mode: ShareMode) {
@@ -436,6 +448,7 @@ class ApiClient {
       partBytes: number;
       cipherBytes: number;
       replayed: boolean;
+      sheetId?: string;
     }>(sheetId === undefined ? "/api/v1/media/uploads" : `/api/v1/media/uploads?sheet=${encodeURIComponent(sheetId)}`, { method: "POST", json: payload });
   }
 

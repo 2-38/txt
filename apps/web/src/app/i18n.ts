@@ -44,7 +44,15 @@ const EN: Record<string, string> = {
   白紙のシート: "Blank sheet",
   白紙のシートを追加: "Add blank sheet",
   "追加 {count} / {limit} 枚 · 非表示 {hidden} 枚": "{count} / {limit} extra sheets · {hidden} hidden",
-  "追加シートが上限に達しています。非表示のシートも上限に含まれます。": "The sheet limit includes hidden sheets.",
+  "追加シートが上限に達しています。非表示のシートも上限に含まれます。": "The extra-sheet limit has been reached. Hidden sheets count toward this limit.",
+  "別のタブの下書きをこのタブに取り込みますか。": "Import the draft from another tab into this one?",
+  取り込まない: "Skip import",
+  復元点から戻す: "Restore from checkpoint",
+  復元するシートを選ぶ: "Choose a sheet to restore",
+  "現在の内容を復元点に置き換え、このシートの共有リンクを失効します。": "Restore this content and revoke the sheet’s share links.",
+  "保存日時 {date} · 添付 {count} 件": "Saved {date} · {count} attachments",
+  この内容に戻す: "Restore this content",
+  "シートを復元できませんでした。": "Couldn't restore the sheet.",
   シートを整理: "Organize sheets",
   編集中: "Current sheet",
   "再表示 · {sheet}": "Show · {sheet}",
@@ -57,7 +65,7 @@ const EN: Record<string, string> = {
   追加シートとして取り込む: "Import as a sheet",
   取り込む: "Import",
   このシートを共有: "Share this sheet",
-  "リンクを持つ人は、このシートを開けます。リンクを渡す相手を確認してください。": "Anyone with the link can open this sheet. Share it with people you intend to give access to.",
+  "リンクを持つ人は、このシートを開けます。共同編集用リンクを作ると現在の内容を復元点に保存します。": "Anyone with the link can open this sheet. Creating an edit link saves a checkpoint of the current content.",
   閲覧用リンクを作成: "Create view link",
   共同編集用リンクを作成: "Create edit link",
   閲覧用リンクを失効: "Revoke view link",
@@ -339,7 +347,7 @@ export function t(source: string, params?: Record<string, string>): string {
   let text = current === "en" ? (EN[source] ?? source) : source;
   if (params) {
     for (const [name, value] of Object.entries(params)) {
-      text = text.replaceAll(`{${name}}`, value);
+      text = text.replaceAll(`{${name}}`, () => value);
     }
   }
   return text;

@@ -63,6 +63,7 @@ routes.post("/uploads", async (c) => {
       partBytes: NORMAL_PART_BYTES,
       cipherBytes: media.cipher_bytes,
       replayed,
+      ...(sheetId === undefined ? {} : { sheetId }),
     },
     replayed ? 200 : 201,
   );

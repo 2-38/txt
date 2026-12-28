@@ -144,7 +144,7 @@ export class SyncEngine {
   private stopped = false;
   private readonly sheetId?: string;
   private readonly share?: SheetShare;
-  private readonly draftDocumentId: string;
+  private readonly draftSceneId?: string;
   private syncing = false;
   private dirty = false;
   private channel: BroadcastChannel | null = null;
@@ -168,6 +168,7 @@ export class SyncEngine {
     documentId: string;
     sheetId?: string;
     share?: SheetShare;
+    draftSceneId?: string;
     keyVersion: number;
     vaultKey: Uint8Array;
     /** Base revision/ETag of the document already loaded into the editor. */
@@ -195,7 +196,7 @@ export class SyncEngine {
     this.documentId = options.documentId;
     this.sheetId = options.sheetId;
     this.share = options.share;
-    this.draftDocumentId = options.share?.id ?? options.documentId;
+    this.draftSceneId = options.draftSceneId;
     this.keyVersion = options.keyVersion;
     this.vaultKey = options.vaultKey;
     this.baseEtag = options.baseEtag ?? null;
@@ -207,7 +208,7 @@ export class SyncEngine {
       onDurable: (durable) => this.protectPendingDraft(!durable),
       // Dropped once the server holds the same content: keeping it would make
       // every reload ask "未確定の入力が残っています" for saved text (§10.6).
-      clear: () => clearDraft({ accountId: this.accountId, documentId: this.draftDocumentId }),
+      clear: () => clearDraft({ accountId: this.accountId, documentId: this.documentId, sceneId: this.draftSceneId }),
     });
   }
 
@@ -1259,7 +1260,7 @@ export class SyncEngine {
     const draft = {
       vaultKey: this.vaultKey,
       accountId: this.accountId,
-      documentId: this.draftDocumentId,
+      documentId: this.documentId, sceneId: this.draftSceneId,
       plaintextDocument: serializeDocument(this.callbacks.getDocument()),
       baseEtag: this.baseEtag,
       mutationId: this.inFlight?.mutationId ?? null,

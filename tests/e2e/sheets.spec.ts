@@ -68,6 +68,20 @@ function sampleWav(): Buffer {
   return wav;
 }
 
+async function waitForDraft(page: Page) {
+  await expect.poll(() => page.evaluate(() => new Promise<number>((resolve, reject) => {
+    const open = indexedDB.open("txt-drafts");
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result;
+      const tx = db.transaction("drafts");
+      const count = tx.objectStore("drafts").count();
+      tx.oncomplete = () => { db.close(); resolve(count.result); };
+      tx.onabort = () => { db.close(); reject(tx.error); };
+    };
+  }))).toBe(1);
+}
+
 async function capture(page: Page, file: string) {
   const directory = process.env.TXT_SCREENSHOT_DIR;
   if (!directory) return;
@@ -171,17 +185,7 @@ test("CLI text imports through the owner, and separate share sessions respect vi
   });
   await editor(page).fill("所有者だけのメイン");
   await expect(page.locator("#sync-status")).toHaveText("端末に保存済み・未同期");
-  await expect.poll(() => page.evaluate(() => new Promise<number>((resolve, reject) => {
-    const open = indexedDB.open("txt-drafts");
-    open.onerror = () => reject(open.error);
-    open.onsuccess = () => {
-      const db = open.result;
-      const tx = db.transaction("drafts");
-      const count = tx.objectStore("drafts").count();
-      tx.oncomplete = () => { db.close(); resolve(count.result); };
-      tx.onabort = () => { db.close(); reject(tx.error); };
-    };
-  }))).toBe(1);
+  await waitForDraft(page);
   const importLink = (input: string) => execFileSync(process.execPath, ["scripts/sheet-link.mjs"], {
     env: { ...process.env, TXT_SHEET_ORIGIN: BASE },
     input,
@@ -233,7 +237,13 @@ test("CLI text imports through the owner, and separate share sessions respect vi
       "content-type": "application/json", "x-txt-request": "1", origin: BASE,
     }), body);
     expect((await reader.request.put(BASE + path, { headers: Object.fromEntries(headers), data: body })).status()).toBe(403);
-    for (const ownerPath of ["/api/v1/document", "/api/v1/sheets", "/api/v1/archives", "/api/v1/credentials"]) {
+    const sheetId = await page.evaluate(() => (window as unknown as {
+      __txtDebug: { state: { sheetId: string } };
+    }).__txtDebug.state.sheetId);
+    for (const ownerPath of [
+      "/api/v1/document", "/api/v1/sheets", "/api/v1/archives", "/api/v1/credentials",
+      `/api/v1/sheets/${sheetId}/recovery`,
+    ]) {
       expect((await reader.request.get(BASE + ownerPath)).status()).toBe(401);
     }
 
@@ -256,6 +266,9 @@ test("CLI text imports through the owner, and separate share sessions respect vi
     await guest.reload();
     await expect(editor(guest)).toContainText("行動食");
     await expect(editor(guest)).toContainText("集合 9:00");
+    await editor(guest).fill("遠足の持ち物を更新中");
+    await expect(editor(page)).toHaveText("遠足の持ち物を更新中");
+    await expect(page.locator("#editor-host img, #editor-host audio")).toHaveCount(0);
 
     // Pause one PUT after it has been signed so both edits use the same base.
     let allowPut!: () => void;
@@ -286,6 +299,7 @@ test("CLI text imports through the owner, and separate share sessions respect vi
     await openMenu(page);
     await page.getByRole("button", { name: "このシートを共有" }).click();
     await page.getByRole("button", { name: "閲覧用リンクを失効" }).click();
+    await expect(page.getByText("リンクを失効しました。")).toBeVisible();
     await view.reload();
     await expect(view.getByText("共有シートを開けませんでした。")).toBeVisible();
     await view.goto(editUrl);
@@ -293,6 +307,35 @@ test("CLI text imports through the owner, and separate share sessions respect vi
     await expect(editor(view)).toContainText("所有者の追記");
     await page.locator("#sheet-home").click();
     await expect(editor(page)).toHaveText("所有者だけのメイン");
+
+    // Simulate an unreadable current copy in the owner's browser without
+    // writing corruption to storage. Recovery must be reachable from the gate.
+    const sheetRoute = `**/api/v1/sheets/${sheetId}`;
+    await page.route(sheetRoute, async (route) => {
+      if (route.request().method() !== "GET") return route.continue();
+      const response = await route.fetch();
+      const data = await response.json();
+      await route.fulfill({ response, json: { ...data, ciphertext: "AAAA" } });
+    });
+    await selectSheet(page, "追加シート 1");
+    await page.getByRole("button", { name: "復元点から戻す" }).click();
+    await expect(page.locator("#dialog-body")).toContainText("水筒、帽子、地図");
+    await expect(page.locator("#dialog-body")).toContainText("添付 2 件");
+    await page.unroute(sheetRoute);
+    await page.getByRole("button", { name: "この内容に戻す" }).click();
+    await expect(editor(page)).toContainText("水筒、帽子、地図");
+    await expect(editor(page)).not.toContainText("所有者の追記");
+    await expect.poll(() => page.getByRole("img", { name: "trip-map.png" }).evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1);
+    await expect(page.locator("#editor-host audio")).toBeVisible();
+
+    const { share: oldEditor } = await openShareURL(new URL(editUrl).hash);
+    const oldPath = sharedPath(oldEditor);
+    const oldHeaders = await signedShareHeaders(oldEditor, "PUT", oldPath, new Headers({
+      "content-type": "application/json", "x-txt-request": "1", origin: BASE,
+    }), body);
+    expect((await collaborator.request.put(BASE + oldPath, {
+      headers: Object.fromEntries(oldHeaders), data: body,
+    })).status()).toBe(404);
   } finally {
     await Promise.all([reader.close(), collaborator.close()]);
   }
@@ -347,4 +390,35 @@ test("the limit includes hidden sheets and they can be shown again with their at
   await selectSheet(page, "整理前の登山メモ");
   await expect(editor(page)).toContainText("整理前の登山メモ");
   await expect.poll(() => page.getByRole("img", { name: "trail.png" }).evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(1);
+});
+
+
+test("a replacement edit link recovers that guest's offline draft in a new tab", async ({ page, browser }) => {
+  await register(page);
+  await selectSheet(page, "白紙のシートを追加");
+  await expect(page.locator("#sheet-home")).toBeVisible();
+  await editor(page).fill("元のメモ");
+  const original = await publish(page, "共同編集用");
+  const context = await browser.newContext({ locale: "ja-JP" });
+  try {
+    const guest = await context.newPage();
+    await guest.goto(original);
+    await expect(editor(guest)).toHaveText("元のメモ");
+    await guest.route("**/api/v1/shared-sheets/*", async (route) => {
+      if (route.request().method() === "PUT") await route.abort("internetdisconnected");
+      else await route.continue();
+    });
+    await editor(guest).fill("オフラインで編集したメモ");
+    await waitForDraft(guest);
+    await guest.close();
+
+    const replacement = await publish(page, "共同編集用");
+    const reopened = await context.newPage();
+    await reopened.goto(replacement);
+    await expect(reopened.getByText("別のタブの下書きをこのタブに取り込みますか。")).toBeVisible();
+    await reopened.getByRole("button", { name: "採用する", exact: true }).click();
+    await expect(editor(page)).toHaveText("オフラインで編集したメモ");
+  } finally {
+    await context.close();
+  }
 });

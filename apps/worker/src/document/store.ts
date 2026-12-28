@@ -213,11 +213,13 @@ export async function applyDocumentUpdate(
     parsed: ParsedUpdate;
     now: number;
     sheet?: boolean;
-    editShareId?: string;
+    editShare?: { id: string; publicKey: ArrayBuffer };
+    restoreMutationId?: string;
   },
 ): Promise<{ revision: number; updatedAt: number }> {
   const { update, payloadHash } = options.parsed;
   const { row } = options;
+  const checkpoint = options.sheet ? "sheet_recovery_media" : "archive_media";
   const documentTable = options.sheet ? "sheets" : "documents";
   const referenceTable = options.sheet ? "sheet_media" : "document_media";
   const mediaScope = (alias: string, parameter: string): string => options.sheet
@@ -275,7 +277,10 @@ export async function applyDocumentUpdate(
         WHERE id = ?1 AND revision = ?2 AND mutation_id = ?3
           AND (?14 IS NULL OR EXISTS (
             SELECT 1 FROM sheet_shares s JOIN accounts a ON a.id = ?13
-             WHERE s.sheet_id = ?1 AND s.id = ?14 AND s.mode = 'edit' AND a.status = 'active'
+             WHERE s.sheet_id = ?1 AND s.id = ?14 AND s.mode = 'edit' AND a.status = 'active' AND s.public_key = ?15
+          ))
+          AND (?16 IS NULL OR EXISTS (
+            SELECT 1 FROM sheet_recovery WHERE id = ?1 AND mutation_id = ?16 AND account_id = ?13
           ))
           AND (?11 = 0 OR (SELECT COUNT(*) FROM json_each(?12) j
                              JOIN media m ON m.id = j.value
@@ -295,7 +300,9 @@ export async function applyDocumentUpdate(
       refCount,
       idsJson,
       options.accountId,
-      options.editShareId ?? null,
+      options.editShare?.id ?? null,
+      options.editShare?.publicKey ?? null,
+      options.restoreMutationId ?? null,
     ),
   );
   statements.push(
@@ -321,7 +328,7 @@ export async function applyDocumentUpdate(
       `UPDATE media SET unreferenced_at = COALESCE(unreferenced_at, ?5)
         WHERE ${mediaScope("media", "?1")} AND state = 'ready' AND ${casGuard}
           AND id NOT IN (SELECT media_id FROM ${referenceTable} WHERE document_id = ?1)
-          AND id NOT IN (SELECT media_id FROM archive_media WHERE document_id = ?1)`,
+          AND id NOT IN (SELECT media_id FROM ${checkpoint} WHERE document_id = ?1)`,
     ).bind(row.id, nextRevision, update.mutationId, payloadHash, options.now),
   );
   statements.push(
@@ -329,9 +336,15 @@ export async function applyDocumentUpdate(
       `UPDATE media SET unreferenced_at = NULL
         WHERE ${mediaScope("media", "?1")} AND ${casGuard}
           AND (id IN (SELECT media_id FROM ${referenceTable} WHERE document_id = ?1)
-            OR id IN (SELECT media_id FROM archive_media WHERE document_id = ?1))`,
+            OR id IN (SELECT media_id FROM ${checkpoint} WHERE document_id = ?1))`,
     ).bind(row.id, nextRevision, update.mutationId, payloadHash),
   );
+
+  if (options.restoreMutationId) {
+    statements.push(env.DB.prepare(
+      `DELETE FROM sheet_shares WHERE sheet_id = ?1 AND ${casGuard}`,
+    ).bind(row.id, nextRevision, update.mutationId, payloadHash));
+  }
 
   const results = await env.DB.batch(statements);
   const casChanges = results[0]?.meta.changes ?? 0;

@@ -8,6 +8,7 @@
 import { SELF, createExecutionContext, env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 
+import { prepareShareURL } from "../../packages/protocol/src/sheet-share.ts";
 import { encodeBase64Url } from "../../apps/worker/src/document/store.ts";
 import { runMaintenance } from "../../apps/worker/src/maintenance.ts";
 import type { Env } from "../../apps/worker/src/types.ts";
@@ -84,8 +85,8 @@ async function seedActiveAccount(options: { revision?: number; syncEpoch?: numbe
 }
 
 /** Uploads a small encrypted media object to ready state via the real HTTP API. */
-async function uploadReadyMedia(account: TestAccount, cipherBytes = 256): Promise<string> {
-  const startRes = await SELF.fetch(`${BASE}/api/v1/media/uploads`, {
+async function uploadReadyMedia(account: TestAccount, cipherBytes = 256, sheetId?: string): Promise<string> {
+  const startRes = await SELF.fetch(`${BASE}/api/v1/media/uploads${sheetId ? `?sheet=${sheetId}` : ""}`, {
     method: "POST",
     headers: { ...webHeaders, cookie: account.cookie },
     body: JSON.stringify({
@@ -752,4 +753,40 @@ describe("additional sheets and existing archive isolation", () => {
     const readback = await SELF.fetch(url, { headers });
     expect(await readback.json()).toMatchObject({ revision: 0, referencedMediaIds: [] });
   });
+
+  it("preserves checkpoint-only media through scheduled collection after successive saves", async () => {
+    const owner = await seedActiveAccount();
+    const sheetId = crypto.randomUUID();
+    const url = `${BASE}/api/v1/sheets/${sheetId}`;
+    const headers = { ...webHeaders, cookie: owner.cookie };
+    expect((await SELF.fetch(url, { method: "POST", headers, body: JSON.stringify(documentBody()) })).status).toBe(201);
+    const mediaId = await uploadReadyMedia(owner, 256, sheetId);
+    let current = await SELF.fetch(url, { headers });
+    const update = async (revision: number, ids: string[]) => {
+      const result = await SELF.fetch(url, {
+        method: "PUT", headers: { ...headers, "if-match": current.headers.get("etag")! },
+        body: JSON.stringify(documentBody(revision, ids)),
+      });
+      expect(result.status).toBe(200);
+      current = await SELF.fetch(url, { headers });
+    };
+    await update(1, [mediaId]);
+    const { id, publicKey } = await prepareShareURL(BASE, new Uint8Array(32));
+    const share = await SELF.fetch(url + "/shares/edit", {
+      method: "PUT", headers: { ...headers, "if-match": current.headers.get("etag")! },
+      body: JSON.stringify({ id, publicKey }),
+    });
+    expect(share.status).toBe(200);
+    await update(2, []);
+    await update(3, []);
+    await TEST_ENV.DB.prepare("UPDATE media SET unreferenced_at = 1 WHERE id = ?1").bind(mediaId).run();
+    await runMaintenance(TEST_ENV);
+    const media = await TEST_ENV.DB.prepare("SELECT state, object_key FROM media WHERE id = ?1")
+      .bind(mediaId).first<{ state: string; object_key: string }>();
+    expect(media?.state).toBe("ready");
+    expect(await TEST_ENV.MEDIA.head(media!.object_key)).not.toBeNull();
+    const recovery = await SELF.fetch(url + "/recovery", { headers });
+    expect(await recovery.json()).toMatchObject({ document: { revision: 1, referencedMediaIds: [mediaId] } });
+  });
+
 });

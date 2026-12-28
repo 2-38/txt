@@ -64,3 +64,42 @@ WHEN OLD.state = 'ready' AND NEW.state = 'deleting'
 BEGIN
   SELECT RAISE(IGNORE);
 END;
+
+-- Legacy main saves must not start the grace period for a live sheet reference.
+CREATE TRIGGER protect_referenced_sheet_media_grace
+BEFORE UPDATE OF unreferenced_at ON media
+WHEN NEW.unreferenced_at IS NOT NULL
+  AND EXISTS (SELECT 1 FROM sheet_media WHERE media_id = OLD.id)
+BEGIN
+  SELECT RAISE(IGNORE);
+END;
+
+-- A single owner-verified checkpoint per sheet. Ciphertext retains its
+-- original document AAD and revision. It is never delivered to guests.
+CREATE TABLE sheet_recovery (
+  id TEXT PRIMARY KEY REFERENCES sheets(id) ON DELETE CASCADE,
+  account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  sync_epoch INTEGER NOT NULL,
+  revision INTEGER NOT NULL,
+  encrypted_revision INTEGER NOT NULL,
+  format_version INTEGER NOT NULL,
+  key_version INTEGER NOT NULL,
+  mutation_id TEXT NOT NULL,
+  nonce BLOB NOT NULL,
+  ciphertext BLOB NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE sheet_recovery_media (
+  document_id TEXT NOT NULL REFERENCES sheet_recovery(id) ON DELETE CASCADE,
+  media_id TEXT NOT NULL REFERENCES media(id) ON DELETE CASCADE,
+  PRIMARY KEY (document_id, media_id)
+);
+CREATE INDEX idx_sheet_recovery_media_ref ON sheet_recovery_media(media_id);
+
+CREATE TRIGGER protect_checkpoint_media
+BEFORE UPDATE OF state ON media
+WHEN OLD.state = 'ready' AND NEW.state = 'deleting'
+  AND EXISTS (SELECT 1 FROM sheet_recovery_media WHERE media_id = OLD.id)
+BEGIN
+  SELECT RAISE(IGNORE);
+END;

@@ -34,7 +34,7 @@ The implementation standard is [`spec.md`](./spec.md) (spec version 1.5, Web-onl
 
 With Node.js 24 or later, run `node scripts/sheet-link.mjs < memo.txt` to generate an import link from 1–4096 bytes of UTF-8 text. An agent can hand the link to the recipient, who can preview the text and choose **Import as a sheet** to add an editable copy to their account.
 
-From an extra sheet, choose **More → Share this sheet** to create a view or edit link. Editors collaborate on the same sheet and choose what to keep if edits conflict. The owner adds attachments and can revoke either link from the same menu. Anyone holding the link has its assigned permissions.
+From an extra sheet, choose **More → Share this sheet** to create a view or edit link. Editors collaborate on the same sheet and choose what to keep if edits conflict. Creating or replacing an edit link saves a checkpoint of the owner-verified text and attachments. The owner can preview and restore it from **Sheets → Restore from checkpoint**, which revokes the existing links. The owner adds attachments and can also revoke either link from the share menu. Anyone holding the link has its assigned permissions.
 
 ## 🔐 How the encryption works
 
