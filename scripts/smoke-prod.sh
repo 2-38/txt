@@ -53,6 +53,12 @@ check_contains "styles.css served as CSS" "text/css" "$CSS_TYPE"
 SW_STATUS="$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "${BASE}/sw.js")"
 check "service worker 200" "200" "$SW_STATUS"
 
+ASSET_HEADERS="$(curl -sI --max-time 15 -H 'Sec-Fetch-Mode: navigate' "${BASE}/assets/missing.js" | tr 'A-Z' 'a-z')"
+check_contains "missing asset is a 404" "^http/[0-9.]* 404" "$ASSET_HEADERS"
+check_contains "missing asset is not cached" "cache-control: no-store" "$ASSET_HEADERS"
+APP_BUNDLE="$(printf '%s' "$INDEX" | grep -o '/assets/app\.[A-Z0-9]*\.js' | head -1)"
+check_contains "app bundle is cached for good" "immutable" "$(curl -sI --max-time 15 "${BASE}${APP_BUNDLE}")"
+
 echo "- security headers"
 HEADERS="$(curl -sI --max-time 15 "${BASE}/")"
 check_contains "nosniff" "nosniff" "$HEADERS"
