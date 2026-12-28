@@ -21,6 +21,7 @@ import {
   validateDocument,
 } from "../../../../packages/protocol/src/document.ts";
 import type { DocumentModel, MediaInfo } from "../../../../packages/protocol/src/document.ts";
+import { isEmptyDocumentModel } from "../../../../packages/protocol/src/archive.ts";
 import { ApiRequestError, api } from "./api.ts";
 import type { DocumentResponse } from "./api.ts";
 import type { SheetShare } from "../../../../packages/protocol/src/sheet-share.ts";
@@ -149,6 +150,16 @@ export class SyncEngine {
   private dirty = false;
   private channel: BroadcastChannel | null = null;
   private readonly drafts: DraftScheduler;
+  /** What is on the page, also while that is not this sheet's (`hold`). */
+  private readonly onPage: () => DocumentModel;
+  private heldDocument: DocumentModel | null = null;
+  /** The draft of the words that have no sheet yet, under a name of their own. */
+  private words: DraftScheduler | null = null;
+  private wordsAt = Number.NEGATIVE_INFINITY;
+  /** Who still keeps a draft of words that are this sheet's by now. */
+  private secondCopy: SyncEngine | null = null;
+  /** Drafts whose latest snapshot is not on the device yet. */
+  private readonly unstored = new Set<"sheet" | "words">();
   private readonly revisions: RevisionGuard;
   private rollbackRefused = false;
   /**
@@ -175,6 +186,8 @@ export class SyncEngine {
     baseEtag?: string | null;
     baseSyncEpoch?: number;
     baseRevision?: number;
+    /** The content at that base, when the page shows something else already. */
+    baseDocument?: DocumentModel;
     /** Highest revision this device has seen (rollback detection, §10.4). */
     revisions: RevisionGuard;
   }) {
@@ -184,14 +197,18 @@ export class SyncEngine {
     // page reports: no later status (a pending "idle" timer, an offline
     // event, a failing save) may paint over the warning.
     const report = options.callbacks.onState;
+    this.onPage = options.callbacks.getDocument;
     this.callbacks = {
       ...options.callbacks,
+      getDocument: () => this.heldDocument ?? this.onPage(),
       onState: (state, detail) => {
         if (this.rollbackRefused) report("decrypt-failed", ROLLBACK_NOTICE());
+        // The sheet is in sync; the words on the page are on this device only.
+        else if ((state === "idle" || state === "saved") && this.holdsWords()) report("local-only");
         else report(state, detail);
       },
     };
-    this.baseDocument = snapshotOf(options.callbacks.getDocument());
+    this.baseDocument = snapshotOf(options.baseDocument ?? options.callbacks.getDocument());
     this.accountId = options.accountId;
     this.documentId = options.documentId;
     this.sheetId = options.sheetId;
@@ -205,7 +222,10 @@ export class SyncEngine {
     this.drafts = new DraftScheduler({
       delayMs: DRAFT_WINDOW_MS,
       capture: () => this.captureDraft(),
-      onDurable: (durable) => this.protectPendingDraft(!durable),
+      onDurable: (durable) => {
+        this.protectPendingDraft("sheet", !durable);
+        if (durable) void this.dropSecondCopy();
+      },
       // Dropped once the server holds the same content: keeping it would make
       // every reload ask "未確定の入力が残っています" for saved text (§10.6).
       clear: () => clearDraft({ accountId: this.accountId, documentId: this.documentId, sceneId: this.draftSceneId }),
@@ -230,7 +250,9 @@ export class SyncEngine {
     this.clearTimers();
     // Call persistDraftNow() first when the pending draft must be kept.
     this.drafts.cancel();
-    this.protectPendingDraft(false);
+    this.words?.cancel();
+    this.protectPendingDraft("sheet", false);
+    this.protectPendingDraft("words", false);
     document.removeEventListener("visibilitychange", this.onVisibility);
     window.removeEventListener("focus", this.onFocus);
     window.removeEventListener("online", this.onFocus);
@@ -245,8 +267,88 @@ export class SyncEngine {
    * coalescing window (lock, page hidden). False: the device could not store
    * it, and the text is only on the screen.
    */
-  persistDraftNow(): Promise<boolean> {
-    return this.drafts.flush();
+  async persistDraftNow(): Promise<boolean> {
+    // Written anew in any case: another tab is offered them too, and may have thrown them away.
+    if (this.holdsWords()) this.words?.noteChange();
+    const stored = await Promise.all([this.drafts.flush(), this.words?.flush() ?? true]);
+    return stored.every(Boolean);
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Words that have no sheet yet (spec §21)                            */
+  /* ---------------------------------------------------------------- */
+
+  /**
+   * From this moment on, what is typed may belong to another sheet. This one
+   * stays what it is now: that is saved, compared and kept as its draft, and
+   * nothing is put on the page. The words are stored on this device under
+   * `place`, so that no draft of this sheet ever brings them into it.
+   */
+  hold(place: { documentId: string; sceneId: string }): void {
+    if (this.heldDocument) return;
+    void this.dropSecondCopy(); // the page is blank: those words were deleted
+    this.heldDocument = snapshotOf(this.callbacks.getDocument());
+    this.wordsAt = Number.NEGATIVE_INFINITY;
+    void this.drafts.flush(); // written before: still this sheet's
+    const clear = (): Promise<void> => clearDraft({ accountId: this.accountId, ...place });
+    // One for all times: a write never lands after a later one.
+    this.words ??= new DraftScheduler({
+      delayMs: DRAFT_WINDOW_MS,
+      capture: () => this.holdsWords() ? this.captureDraft(place) : clear,
+      onDurable: (durable) => this.protectPendingDraft("words", !durable),
+      clear,
+    });
+  }
+
+  /** This sheet as it was when it was held; null: what is on the page is this sheet's. */
+  get held(): DocumentModel | null {
+    return this.heldDocument;
+  }
+
+  /** For how long nothing has been typed or deleted there (ms); without end if nothing ever was. */
+  get wordsRest(): number {
+    return Date.now() - this.wordsAt;
+  }
+
+  /** The words are this sheet's after all, and go the way of all others. */
+  async release(): Promise<void> {
+    if (!this.heldDocument) return;
+    const typed = !normalizedEqual(this.onPage(), this.heldDocument);
+    this.heldDocument = null;
+    if (typed) this.noteCommittedChange();
+    await this.takeWords(this);
+  }
+
+  /** The words that `from` kept are this sheet's now. At every moment one of the two drafts holds them. */
+  async takeWords(from: SyncEngine): Promise<void> {
+    this.secondCopy = from;
+    if (await this.drafts.store()) await this.dropSecondCopy();
+  }
+
+  /** This sheet's own draft, or the server, has the words now. */
+  private async dropSecondCopy(): Promise<void> {
+    const from = this.secondCopy;
+    this.secondCopy = null;
+    await from?.forgetWords();
+  }
+
+  /** Another copy of the words is safe. Also after `stop()`. */
+  async forgetWords(): Promise<void> {
+    await this.words?.clear();
+  }
+
+  private holdsWords(): boolean {
+    return this.heldDocument !== null && !isEmptyDocumentModel(this.onPage());
+  }
+
+  /** What was held has settled long ago; otherwise a word may still be composed (spec §9.6). */
+  private mayBeSent(): boolean {
+    return this.heldDocument !== null || this.callbacks.isSafePoint();
+  }
+
+  /** Never under words of another sheet, and never under a composition (spec §9.7). */
+  private mayBeReplaced(): boolean {
+    return this.heldDocument === null && this.callbacks.isSafePoint();
   }
 
   /**
@@ -300,6 +402,12 @@ export class SyncEngine {
    * metadata was inconsistent (spec §8).
    */
   noteCommittedChange(options: { force?: boolean } = {}): void {
+    if (this.heldDocument && this.words && !options.force) {
+      this.lastInteraction = this.wordsAt = Date.now();
+      this.words.noteChange();
+      this.callbacks.onState(this.holdsWords() ? "local-only" : "idle");
+      return;
+    }
     if (options.force) this.forceSave = true;
     this.editGeneration += 1;
     this.committedGeneration = this.editGeneration;
@@ -323,7 +431,7 @@ export class SyncEngine {
 
   /** Save now (Cmd/Ctrl+S): only at a safe point, never forcing IME commit. */
   async saveNow(): Promise<void> {
-    if (!this.callbacks.isSafePoint()) return;
+    if (!this.mayBeSent()) return;
     await this.flush();
   }
 
@@ -339,7 +447,7 @@ export class SyncEngine {
   async saveBeforeSwitch(): Promise<boolean> {
     await this.syncingPromise;
     await this.saveNow();
-    return !this.syncing && !this.dirty && !this.stopped && this.callbacks.isSafePoint();
+    return !this.syncing && !this.dirty && !this.stopped && this.mayBeSent();
   }
 
   private scheduleSave(): void {
@@ -361,7 +469,7 @@ export class SyncEngine {
   private async flush(): Promise<void> {
     if (this.stopped || this.syncing) return;
     if (!this.dirty) return;
-    if (!this.callbacks.isSafePoint()) {
+    if (!this.mayBeSent()) {
       // Still composing: defer; the composition state change will re-trigger.
       return;
     }
@@ -926,7 +1034,7 @@ export class SyncEngine {
       // screen equal): the conflict the question was about is gone, and the
       // copy it showed is outdated. Applying that copy now would put an old
       // version on screen and move the base backwards.
-      if (decision === "use-remote" && this.dirty && this.callbacks.isSafePoint()) {
+      if (decision === "use-remote" && this.dirty && this.mayBeReplaced()) {
         // Something changed locally after that read — an upload that was
         // still running inserted its block behind the question. The user
         // chose the server's copy over the local one, so the copy at the
@@ -972,7 +1080,7 @@ export class SyncEngine {
       // The local copy was discarded on purpose: it must not be offered back.
       // Cleared before the apply, which may itself start a new (repair) save.
       this.discardDraft();
-      if (!this.callbacks.isSafePoint()) {
+      if (!this.mayBeReplaced()) {
         // A composition is under way: the editor must not be touched now, so
         // the choice cannot be carried out. The base goes back to where it
         // was. When the composition ends the app reports a change (it may
@@ -1008,7 +1116,7 @@ export class SyncEngine {
     if (document.hidden) {
       this.clearPollTimer();
       // Best-effort save when going background; never rely on unload events.
-      void this.drafts.flush();
+      void this.persistDraftNow();
       if (this.callbacks.isSafePoint()) void this.flush();
       return;
     }
@@ -1025,20 +1133,22 @@ export class SyncEngine {
   // Protect the small window between typing and IndexedDB committing the
   // encrypted draft. A browser navigation (including opening an import link
   // in this tab) can otherwise cancel the write when it tears down the page.
-  private protectPendingDraft(pending: boolean): void {
-    if (pending && !this.stopped) window.addEventListener("beforeunload", this.onBeforeUnload);
+  private protectPendingDraft(draft: "sheet" | "words", pending: boolean): void {
+    if (pending) this.unstored.add(draft);
+    else this.unstored.delete(draft);
+    if (this.unstored.size > 0 && !this.stopped) window.addEventListener("beforeunload", this.onBeforeUnload);
     else window.removeEventListener("beforeunload", this.onBeforeUnload);
   }
 
   private onBeforeUnload = (event: BeforeUnloadEvent): void => {
-    if (!this.dirty) return;
+    if (!this.dirty && !this.holdsWords()) return;
     event.preventDefault();
     event.returnValue = "";
-    void this.drafts.flush();
+    void this.persistDraftNow();
   };
 
   private onPageHide = (): void => {
-    void this.drafts.flush();
+    void this.persistDraftNow();
   };
 
   private onFocus = (): void => {
@@ -1166,7 +1276,7 @@ export class SyncEngine {
       // §9.7, §10.4): composing does not make the engine dirty, so this is
       // checked on its own. The base stays as it is, so the next poll fetches
       // the same copy again and applies it once the input has settled.
-      if (!this.callbacks.isSafePoint()) return;
+      if (!this.mayBeReplaced()) return;
       const archivedReset = result.data.syncEpoch > this.baseSyncEpoch;
       this.baseEtag = result.etag ?? this.baseEtag;
       this.baseSyncEpoch = result.data.syncEpoch;
@@ -1253,20 +1363,22 @@ export class SyncEngine {
   /* ---------------------------------------------------------------- */
 
   /**
-   * Snapshots the document for the local draft. Everything is read
-   * synchronously — the draft must describe the document as it is at this
-   * instant — and only the encryption and the IndexedDB write are deferred.
+   * Snapshots the document for the local draft, or the words that have no
+   * sheet yet for theirs (`words`: where). Everything is read synchronously —
+   * the draft must describe the document as it is at this instant — and only
+   * the encryption and the IndexedDB write are deferred.
    */
-  private captureDraft(): () => Promise<void> {
+  private captureDraft(words?: { documentId: string; sceneId: string }): () => Promise<void> {
     const draft = {
       vaultKey: this.vaultKey,
       accountId: this.accountId,
-      documentId: this.documentId, sceneId: this.draftSceneId,
-      plaintextDocument: serializeDocument(this.callbacks.getDocument()),
-      baseEtag: this.baseEtag,
-      mutationId: this.inFlight?.mutationId ?? null,
+      documentId: words?.documentId ?? this.documentId,
+      sceneId: words?.sceneId ?? this.draftSceneId,
+      plaintextDocument: serializeDocument(words ? this.onPage() : this.callbacks.getDocument()),
+      baseEtag: words ? null : this.baseEtag,
+      mutationId: words ? null : this.inFlight?.mutationId ?? null,
       keyVersion: this.keyVersion,
-      provisional: !this.callbacks.isSafePoint(),
+      provisional: words ? !this.callbacks.isSafePoint() : !this.mayBeSent(),
     };
     return () => saveDraft(draft);
   }

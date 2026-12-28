@@ -70,10 +70,17 @@ export class DraftScheduler {
     return !this.failed && !this.dirty;
   }
 
+  /** Whether the device has what is there now. What is typed while it is written makes no difference. */
+  async store(): Promise<boolean> {
+    await this.flush();
+    return !this.failed;
+  }
+
   /** The server holds the content: drop the draft and any unwritten snapshot. */
   clear(): Promise<void> {
     this.cancelTimer();
     this.dirty = false;
+    this.failed = false; // also while the draft is still being deleted
     this.pending = this.clearDraft;
     return this.drain();
   }

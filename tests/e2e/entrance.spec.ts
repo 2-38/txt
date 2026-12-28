@@ -13,6 +13,7 @@ import type { Page } from "@playwright/test";
 import { createSheetLink } from "../../packages/protocol/src/sheet-link.ts";
 import { installVirtualAuthenticator } from "./helpers/authenticator.ts";
 import { registerViaOnboarding } from "./helpers/onboarding.ts";
+import { addSheet, openAccount, openMore, openSheets, row } from "./helpers/tray.ts";
 
 const PHONE = { width: 390, height: 844 };
 const editor = (page: Page) => page.locator("#editor-host .ProseMirror");
@@ -28,15 +29,10 @@ async function register(page: Page): Promise<void> {
   await expect(editor(page)).toBeFocused({ timeout: 30000 });
 }
 
-async function choose(page: Page, value: string): Promise<void> {
-  await page.locator("#more-button").click();
-  await page.locator(`#dialog-actions [data-value="${value}"]`).click();
-}
-
-async function addSheet(page: Page): Promise<void> {
-  await choose(page, "sheets");
-  await page.locator('#dialog-actions [data-value="create"]').click();
-  await expect(page.locator("#sheet-home")).toBeVisible();
+/** Chooses a row of 「…」, or of the step 「パスキーとアカウント」 behind it. */
+async function choose(page: Page, label: string): Promise<void> {
+  await (["ログアウト", "パスキーを追加", "アカウントを削除"].includes(label) ? openAccount : openMore)(page);
+  await row(page, label).click();
 }
 
 async function write(page: Page, text: string): Promise<void> {
@@ -58,7 +54,7 @@ test.describe("the cloth", () => {
   test("typing works from the first moment of the lift, and locking lets the cloth fall back", async ({ page }) => {
     await page.setViewportSize(PHONE);
     await register(page);
-    await choose(page, "lock-now");
+    await choose(page, "今すぐロック");
     await expect(page.locator("#gate")).toHaveClass(/is-falling/);
     // The button answers while the cloth is still settling.
     await gateButton(page, "パスキーで開く").click();
@@ -78,7 +74,7 @@ test.describe("the cloth", () => {
     for (const size of [PHONE, { width: 1280, height: 800 }]) {
       await page.setViewportSize(size);
       if (size === PHONE) await register(page);
-      await choose(page, "lock-now");
+      await choose(page, "今すぐロック");
       await page.evaluate(() => {
         const gate = document.getElementById("gate")!;
         const hem = new Promise<number>((resolve) => new MutationObserver((_, observer) => {
@@ -103,14 +99,14 @@ test.describe("the cloth", () => {
   test("the locked cloth hangs with its first word in sight, wherever it was scrolled before", async ({ page }) => {
     await page.setViewportSize({ width: 667, height: 331 });
     await register(page);
-    await choose(page, "lock-now");
+    await choose(page, "今すぐロック");
     await page.locator("#gate-details summary").click();
     await page.locator("#gate").evaluate((gate) => {
       gate.scrollTop = gate.scrollHeight;
       gate.querySelector<HTMLButtonElement>("#gate-actions button")!.click(); // without scrolling back to it
     });
     await expect(page.locator("#gate")).toBeHidden();
-    await choose(page, "lock-now");
+    await choose(page, "今すぐロック");
     await expect(page.locator("#gate-title")).toBeVisible();
     expect(await page.locator("#gate").evaluate((gate) => gate.scrollTop)).toBe(0);
   });
@@ -132,7 +128,7 @@ test.describe("the cloth", () => {
   test("waiting for the passkey moves and changes no word on the cloth", async ({ page }) => {
     await page.setViewportSize(PHONE);
     await register(page);
-    await choose(page, "lock-now");
+    await choose(page, "今すぐロック");
     const cloth = () => page.evaluate(() => ["gate-title", "gate-body", "gate-actions", "gate-details"].map((id) => {
       const node = document.getElementById(id)!;
       const box = node.getBoundingClientRect();
@@ -150,7 +146,7 @@ test.describe("the cloth", () => {
 
   test("the locked cloth says each thing once", async ({ page }) => {
     await register(page);
-    await choose(page, "lock-now");
+    await choose(page, "今すぐロック");
     await expect(page.locator("#gate-title")).toHaveText("ロックしました。");
     await expect(page.locator("#gate-title")).toBeFocused();
     await expect(page.locator("#toast")).toBeHidden();
@@ -188,7 +184,7 @@ test.describe("the cloth", () => {
     await register(page);
     await expect(page.locator("#gate")).toBeHidden();
     expect(await barColors(page)).toEqual(["#ffffff", "#0b0b0c"]);
-    await choose(page, "lock-now");
+    await choose(page, "今すぐロック");
     await expect(page.locator("#gate")).toBeVisible();
     expect(await barColors(page)).toEqual(["#ff5f0f", "#ff5f0f"]);
     // Until the cloth has landed: a reload in the very instant of the lock can
@@ -208,11 +204,11 @@ test.describe("the cloth", () => {
     });
     const cloth = { top: 0, left: 0, right: 0, position: "fixed", backgroundColor: "rgb(255, 95, 15)" };
     await register(page);
-    await choose(page, "help");
+    await choose(page, "使い方");
     expect(await edge("#intro")).toEqual(cloth);
     await page.keyboard.press("Escape");
     await expect(page.locator("#intro")).toBeHidden();
-    await choose(page, "lock-now");
+    await choose(page, "今すぐロック");
     expect(await edge("#gate")).toEqual(cloth);
     // It does not stay behind when the cloth lifts.
     await page.locator("#gate").evaluate((gate) => gate.classList.add("is-leaving"));
@@ -223,12 +219,12 @@ test.describe("the cloth", () => {
     // Safari 27 has been seen to count the space under its own bar as well.
     await page.setViewportSize({ width: 402, height: 874 });
     await register(page);
-    await choose(page, "help");
+    await choose(page, "使い方");
     for (const layer of ["#intro", "#gate"]) {
       if (layer === "#gate") {
         await page.keyboard.press("Escape");
         await expect(page.locator("#intro")).toBeHidden();
-        await choose(page, "lock-now");
+        await choose(page, "今すぐロック");
       }
       const left = await page.locator(layer).evaluate((node) => {
         node.style.bottom = "160px";
@@ -242,7 +238,7 @@ test.describe("the cloth", () => {
   test("「使い方」 hangs in front of the page and lifts away again", async ({ page }) => {
     await register(page);
     await write(page, "残る本文");
-    await choose(page, "help");
+    await choose(page, "使い方");
     const intro = page.locator("#intro");
     await expect(intro).toHaveClass(/is-falling/);
     await page.keyboard.press("Escape");
@@ -276,7 +272,7 @@ test.describe("who stands in front of it", () => {
     await gateButton(page, "パスキーで開く").click();
     await expect(editor(page)).toBeFocused();
 
-    await choose(page, "delete-account");
+    await choose(page, "アカウントを削除");
     await page.getByRole("button", { name: "削除する" }).click();
     await expect(page.locator("#gate-actions button").first()).toHaveText("はじめて使う");
   });
@@ -338,7 +334,7 @@ test.describe("nothing written is lost at the door", () => {
     await page.route("**/api/v1/document", (route) =>
       route.request().method() === "PUT" ? route.abort("internetdisconnected") : route.continue());
     await write(page, "・まだ届いていない行");
-    await choose(page, "end-session");
+    await choose(page, "ログアウト");
     await expect(gateButton(page, "パスキーで開く")).toBeVisible();
     await page.unroute("**/api/v1/document");
     await gateButton(page, "パスキーで開く").click();
@@ -349,10 +345,56 @@ test.describe("nothing written is lost at the door", () => {
   test("ending the session sends the last line first", async ({ page }) => {
     await register(page);
     await write(page, "書いてすぐ終了する");
-    await choose(page, "end-session");
+    await choose(page, "ログアウト");
     await gateButton(page, "パスキーで開く").click();
     await expect(editor(page)).toHaveText("書いてすぐ終了する");
     await expect(page.locator("dialog[open]")).toHaveCount(0);
+  });
+
+  test("spec: a session is not ended while its text can be neither sent nor stored", async ({ page }) => {
+    await register(page);
+    await write(page, "同期できた行");
+    await synced(page);
+    await page.route("**/api/v1/document", (route) =>
+      route.request().method() === "PUT" ? route.abort("internetdisconnected") : route.continue());
+    await page.evaluate(() => {
+      IDBObjectStore.prototype.put = () => { throw new DOMException("no room left", "QuotaExceededError"); };
+    });
+    await write(page, "・画面にしかない行");
+    await choose(page, "ログアウト");
+    await expect(page.locator("#toast")).toHaveText("操作を完了できませんでした。");
+    await expect(page.locator("#gate")).toBeHidden();
+    await expect(page.locator("dialog[open]")).toHaveCount(0);
+    await expect(editor(page)).toHaveText("同期できた行・画面にしかない行");
+
+    // With the server in reach again nothing holds the session any more.
+    await page.unroute("**/api/v1/document");
+    await choose(page, "ログアウト");
+    await gateButton(page, "パスキーで開く").click();
+    await expect(editor(page)).toHaveText("同期できた行・画面にしかない行");
+  });
+
+  test("spec: a lock asks before it takes away text that is nowhere else", async ({ page }) => {
+    await register(page);
+    await write(page, "同期できた行");
+    await synced(page);
+    await page.route("**/api/v1/document", (route) =>
+      route.request().method() === "PUT" ? route.abort("internetdisconnected") : route.continue());
+    await page.evaluate(() => {
+      IDBObjectStore.prototype.put = () => { throw new DOMException("no room left", "QuotaExceededError"); };
+    });
+    await write(page, "・画面にしかない行");
+    const question = page.locator("dialog[open]");
+    await choose(page, "今すぐロック");
+    await expect(question).toContainText("まだ保存できていない文があります", { timeout: 10_000 });
+    await question.getByRole("button", { name: "ロックしない" }).click();
+    await expect(page.locator("#gate")).toBeHidden();
+    await expect(editor(page)).toHaveText("同期できた行・画面にしかない行");
+
+    await choose(page, "今すぐロック");
+    await question.getByRole("button", { name: "消してロックする" }).click({ timeout: 10_000 });
+    await expect(gateButton(page, "パスキーで開く")).toBeVisible();
+    await expect(editor(page)).toHaveText("");
   });
 
   test("spec: closed while the last line is still being sent, an ended session does not open again by itself", async ({ page, context }) => {
@@ -362,7 +404,7 @@ test.describe("nothing written is lost at the door", () => {
     // The server never answers.
     await page.route("**/api/v1/document", (route) => route.request().method() === "PUT" ? undefined : route.continue());
     await write(page, "・送っている途中の行");
-    await choose(page, "end-session");
+    await choose(page, "ログアウト");
     const keptKeys = () => page.evaluate(() => new Promise<number>((resolve, reject) => {
       const open = indexedDB.open("txt-device");
       open.onerror = () => reject(open.error);
@@ -441,11 +483,35 @@ test.describe("nothing written is lost at the door", () => {
     await accept.waitFor();
     await expect(status(page)).toBeEmpty(); // the passkey has been checked: nothing is being waited for
     await accept.click();
-    await expect(page.locator("#sheet-home")).toBeVisible();
+    await expect(page.locator("#sheet-name")).toHaveText("追加の行・期限の後");
     await expect(editor(page)).toBeFocused();
-    await page.keyboard.insertText("つづき・");
-    await expect(editor(page)).toHaveText("つづき・追加の行・期限の後");
+    // An extra sheet is written on at its end (§21).
+    await page.keyboard.insertText("・つづき");
+    await expect(editor(page)).toHaveText("追加の行・期限の後・つづき");
     await synced(page);
+  });
+
+  test("a sheet that does not open because the session has expired shows the way to sign in again", async ({ page }) => {
+    await register(page);
+    await write(page, "メインの本文");
+    await synced(page);
+    await addSheet(page);
+    await write(page, "追加の行");
+    await synced(page);
+    await expect(page.locator("#sync-status")).toHaveText(""); // the message of the save has gone
+    // Only the switch itself can tell: the open sheet hears nothing from the server.
+    await page.route("**/api/v1/sheets/*", () => undefined);
+    await page.context().clearCookies();
+    await openSheets(page);
+    await row(page, "メイン").click();
+    await expect(page.locator("#toast")).toHaveText("シートを開けませんでした。");
+    await expect(editor(page)).toHaveText("追加の行");
+    const again = page.locator("#sync-status").getByRole("button", { name: "再ログインが必要です" });
+    await expect(again).toBeVisible();
+    await page.unroute("**/api/v1/sheets/*");
+    await again.click();
+    await expect(page.locator("#sheet-name")).toHaveText("追加の行");
+    await expect(editor(page)).toBeFocused();
   });
 
   test("signing in again opens the main sheet when the extra one is not there any more", async ({ page }) => {
@@ -464,7 +530,7 @@ test.describe("nothing written is lost at the door", () => {
     }));
     await again.click();
     await expect(editor(page)).toHaveText("メインの本文");
-    await expect(page.locator("#sheet-home")).toBeHidden();
+    await expect(page.locator("#sheet-name")).not.toHaveText("追加の行・期限の後");
     await expect(editor(page)).toBeFocused();
   });
 
@@ -486,7 +552,7 @@ test.describe("nothing written is lost at the door", () => {
   test("after the session has expired the locked gate goes straight to the passkey", async ({ page }) => {
     await register(page);
     await page.context().clearCookies();
-    await choose(page, "lock-now");
+    await choose(page, "今すぐロック");
     await gateButton(page, "パスキーで開く").click();
     await expect(editor(page)).toBeFocused();
   });
@@ -524,10 +590,10 @@ test.describe("reading and reaching", () => {
   test("no message of a browser, a server or a library is shown in the Japanese app", async ({ page }) => {
     await register(page);
     await refusePasskeys(page, "create", "InvalidStateError"); // this device already holds a passkey
-    await choose(page, "add-passkey");
+    await choose(page, "パスキーを追加");
     await expect(page.locator("#toast")).toHaveText("パスキーの操作に失敗しました。");
 
-    await choose(page, "lock-now");
+    await choose(page, "今すぐロック");
     await page.locator("#gate-details summary").click();
     await page.locator("#recovery-input").fill("TXT1.まちがい");
     await page.locator("#recovery-submit").click();
@@ -617,12 +683,13 @@ test.describe("reading and reaching", () => {
 
 test.describe("the way back in, in the bar", () => {
   for (const language of ["ja", "en"]) {
-    test(`the message of an expired session is not squeezed by the name of the sheet (${language})`, async ({ page }) => {
+    test(`the message of an expired session has the bar to itself, and leads back to a sheet with a long name (${language})`, async ({ page }) => {
       await page.setViewportSize(PHONE);
       await register(page);
       if (language === "en") {
-        await choose(page, "language");
-        await page.locator('#dialog-actions [data-value="en"]').click();
+        await choose(page, "言語");
+        await page.waitForTimeout(400); // another row stands under the finger now (§4.2)
+        await row(page, "English").click();
         await expect(page.locator("html")).toHaveAttribute("lang", "en");
         await expect(editor(page)).toBeFocused();
       }
@@ -631,47 +698,35 @@ test.describe("the way back in, in the bar", () => {
       await synced(page);
       await page.context().clearCookies();
       await write(page, "と切符");
-      await page.locator(".sync-status-action").waitFor();
+      const again = page.locator("#sync-status").getByRole("button");
+      await again.waitFor();
 
       const bar = () => page.evaluate(() => {
         const find = (selector: string) => document.querySelector<HTMLElement>(selector)!;
-        const home = find("#sheet-home");
-        const name = find(".sheet-home-name");
         const message = document.createRange();
         message.selectNodeContents(find(".sync-status-action"));
-        const more = find("#more-button").getBoundingClientRect();
-        const main = document.createRange();
-        main.selectNode(home.firstChild!);
-        const parts = [find("#attach-button").getBoundingClientRect(), home.getBoundingClientRect(),
-          find(".sync-status-action").getBoundingClientRect(), more];
-        const apart = parts.every((a, at) => parts.slice(at + 1).every((b) =>
-          a.right <= b.left + 0.5 || b.right <= a.left + 0.5 || a.bottom <= b.top + 0.5 || b.bottom <= a.top + 0.5));
+        const parts = [find(".sync-status-action"), find("#more-button")].map((part) => part.getBoundingClientRect());
+        const [words, more] = parts as [DOMRect, DOMRect];
         return {
           height: find("#controls").offsetHeight,
           lines: new Set([...message.getClientRects()].map((rect) => Math.round(rect.top))).size,
           rows: new Set(parts.map((part) => Math.round(part.top + part.height / 2))).size,
-          apart,
+          apart: words.right <= more.left + 0.5,
           inside: parts.every((part) => part.left >= 0 && part.right <= innerWidth && part.bottom <= innerHeight),
-          wayHomeInFull: main.getBoundingClientRect().right <= name.getBoundingClientRect().left + 0.5,
           smallest: Math.min(...parts.flatMap((part) => [part.width, part.height])),
-          name: name.clientWidth,
-          shortened: name.scrollWidth > name.clientWidth && getComputedStyle(name).textOverflow === "ellipsis",
+          // What cannot be used now gives its place to the message.
+          others: ["#attach-button", "#sheet-button", "#add-button"].filter((selector) => find(selector).checkVisibility()),
         };
       });
-      const calm = { apart: true, inside: true, wayHomeInFull: true };
+      const calm = { rows: 1, apart: true, inside: true, others: [] };
 
-      // One line at every size; next to it only as much of the name as there is room for.
       for (const [width, height] of [[390, 844], [844, 390], [320, 568]] as const) {
         await page.setViewportSize({ width, height });
         const seen = await bar();
         const where = `${width} px: ${JSON.stringify(seen)}`;
         expect(seen, where).toMatchObject({ ...calm, lines: 1 });
         expect(seen.smallest, where).toBeGreaterThanOrEqual(44);
-        expect(seen.name, where).toBeGreaterThanOrEqual(12);
-        // 320 px cannot hold the four things side by side: the message has a line of its own there.
-        expect(seen.rows, where).toBeLessThanOrEqual(width === 320 ? 2 : 1);
-        expect(seen.height, where).toBeLessThanOrEqual(width === 320 ? 101 : 57);
-        if (width === 390) expect(seen.shortened, where).toBe(true);
+        expect(seen.height, where).toBeLessThanOrEqual(57);
       }
 
       // 200%: as page zoom (half the width) and as larger text alone.
@@ -680,7 +735,6 @@ test.describe("the way back in, in the bar", () => {
         const text = `${where}: ${JSON.stringify(seen)}`;
         expect(seen, text).toMatchObject(calm);
         expect(seen.lines, text).toBeLessThanOrEqual(2);
-        expect(seen.rows, text).toBeLessThanOrEqual(2);
       };
       await page.setViewportSize({ width: 195, height: 422 });
       await large("390 px, zoomed");
@@ -695,6 +749,12 @@ test.describe("the way back in, in the bar", () => {
         await page.setViewportSize({ width, height });
         await large(`${width} px, large text`);
       }
+
+      await again.click();
+      await page.locator("#dialog-actions button").first().click(); // the unsynced text is taken up
+      await expect(page.locator("#sheet-name")).toHaveText("旅のしたくと持ち物の一覧と切符");
+      await expect(editor(page)).toBeFocused();
+      await expect(page.locator("#sync-status")).toHaveText("");
     });
   }
 });

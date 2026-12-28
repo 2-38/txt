@@ -13,10 +13,9 @@
  */
 
 /* A dialog in front of the cloth is a piece of paper too, sewn on like a label,
-   until it has closed. (The menu is only there while it closes, when it has
-   locked the page.) */
+   until it has closed. */
 .hanging,
-:is(.gate:not([hidden], .is-leaving) ~ .dialog, .gate.is-leaving ~ .dialog:not([open])):not(.dialog--menu) {
+:is(.gate:not([hidden], .is-leaving) ~ :is(.dialog, .tray), .gate.is-leaving ~ :is(.dialog, .tray):not([open])) {
   /* Everything printed on the cloth is ink; paper is for words on ink. Other
      colours of the app are too weak here (the accent has 1.9:1). */
   --fg: var(--ink);
@@ -53,7 +52,7 @@
   position: relative; /* printed on the cloth, not under it */
 }
 
-:is(.gate:not([hidden], .is-leaving) ~ .dialog, .gate.is-leaving ~ .dialog:not([open])):not(.dialog--menu) {
+:is(.gate:not([hidden], .is-leaving) ~ :is(.dialog, .tray), .gate.is-leaving ~ :is(.dialog, .tray):not([open])) {
   --tint: rgb(23 10 3 / 7%);
   /* The stitch is in the border: what scrolls never passes over it. */
   border: 0 solid transparent;

@@ -116,6 +116,8 @@ export interface EditorCallbacks {
 }
 
 export interface EditorOptions {
+  /** How much is covered at the lower edge of the screen: the caret stays clear of it. */
+  coveredBelow?(): number;
   /** Provides current media metadata for rendering. */
   getMediaInfo: (mediaId: string) => MediaInfo | undefined;
   /** Builds the DOM for one media element; must never autoplay. */
@@ -236,8 +238,16 @@ export class Editor {
       ],
     });
 
+    // Read whenever a line is scrolled into view: the bar grows with its words
+    // and stands on the software keyboard (spec §4.2).
+    const edges = (rest: number) => ({
+      top: rest, left: rest, right: rest,
+      get bottom() { return options.coveredBelow?.() ?? rest; },
+    });
     this.view = new EditorView(host, {
       state,
+      scrollThreshold: edges(0),
+      scrollMargin: edges(5),
       dispatchTransaction: (transaction) => this.applyTransaction(transaction),
       attributes: SURFACE_ATTRIBUTES,
       nodeViews: {
@@ -277,6 +287,33 @@ export class Editor {
 
   focus(): void {
     this.view.focus();
+  }
+
+  /** Where the writing goes on (a position in the document). */
+  get caret(): number {
+    return this.view.state.selection.head;
+  }
+
+  /** Puts the caret there, or at the end; the page itself does not move. */
+  setCaret(position?: number): void {
+    const { doc, tr } = this.view.state;
+    const selection = position === undefined
+      ? Selection.atEnd(doc)
+      : Selection.near(doc.resolve(Math.min(position, doc.content.size)));
+    this.view.dispatch(tr.setSelection(selection));
+  }
+
+  /** Brings the line with the caret clear of the bar, e.g. when the software keyboard has come up. */
+  showCaret(): void {
+    const { view } = this;
+    if (!view.hasFocus() || !this.isSafePoint()) return;
+    const { doc, tr } = view.state;
+    // Right after a tap the page knows the new caret, and the editor not yet.
+    const page = view.dom.ownerDocument.getSelection();
+    if (page?.isCollapsed && page.focusNode && view.dom.contains(page.focusNode)) {
+      tr.setSelection(Selection.near(doc.resolve(view.posAtDOM(page.focusNode, page.focusOffset))));
+    }
+    view.dispatch(tr.scrollIntoView());
   }
 
   /** Replaces the whole document (initial load or explicit remote adoption). */
@@ -530,7 +567,7 @@ function insertLineBreak(
   const { $from } = state.selection;
   if ($from.parent.type.name !== "paragraph") return false;
   if (dispatch) {
-    dispatch(state.tr.insertText("\n", $from.pos, $from.pos));
+    dispatch(state.tr.insertText("\n", $from.pos, $from.pos).scrollIntoView());
   }
   return true;
 }
@@ -539,7 +576,7 @@ function insertLineBreak(
 function insertPlainText(view: EditorView, text: string): void {
   const { state } = view;
   const { from, to } = state.selection;
-  view.dispatch(state.tr.insertText(text, from, to));
+  view.dispatch(state.tr.insertText(text, from, to).scrollIntoView());
 }
 
 function buildEmptyDoc(): PMNode {

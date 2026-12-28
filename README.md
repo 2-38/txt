@@ -23,7 +23,7 @@ The implementation standard is [`spec.md`](./spec.md) (spec version 1.5, Web-onl
 
 ## ✨ Features
 
-- 📄 **Main and extra sheets** — saved and synced automatically, with no titles or folders to manage. Use **More → Sheets** to add, switch, or hide sheets. The eight-sheet limit includes hidden sheets, which you can show again from **Organize sheets**
+- 📄 **Main and extra sheets** — saved and synced automatically, with no titles or folders to manage. The page-with-a-plus button at the bottom adds a blank sheet; the sheet name beside it opens the list to switch. The eight-sheet limit includes hidden sheets; hide or show sheets under **Organize**
 - 🔑 **Passkey only** — no email address, phone number, or password; sign in with a discoverable passkey (fingerprint, face, or device unlock)
 - 🔐 **End-to-end encrypted** — a passkey PRF output derives a key-encryption key that wraps a random VaultKey; the server never receives plaintext, file names, MIME types, PRF output, or keys
 - 🖼️ **Encrypted attachments** — photos, videos, and audio are encrypted per-file in chunks and streamed back with Range support
@@ -34,7 +34,7 @@ The implementation standard is [`spec.md`](./spec.md) (spec version 1.5, Web-onl
 
 With Node.js 24 or later, run `node scripts/sheet-link.mjs < memo.txt` to generate an import link from 1–4096 bytes of UTF-8 text. An agent can hand the link to the recipient, who can preview the text and choose **Import as a sheet** to add an editable copy to their account.
 
-From an extra sheet, choose **More → Share this sheet** to create a view or edit link. Editors collaborate on the same sheet and choose what to keep if edits conflict. Creating or replacing an edit link saves a checkpoint of the owner-verified text and attachments. The owner can preview and restore it from **Sheets → Restore from checkpoint**, which revokes the existing links. The owner adds attachments and can also revoke either link from the share menu. Anyone holding the link has its assigned permissions.
+From an extra sheet, choose **More → Share this sheet** to create a view or edit link. Editors collaborate on the same sheet and choose what to keep if edits conflict. Creating or replacing an edit link saves a checkpoint of the owner-verified text and attachments. The owner can preview and restore it from **More → Undo shared edits**, which turns off the existing links. The owner adds attachments and can also turn off either link under **Share this sheet**. Anyone holding the link has its assigned permissions.
 
 ## 🔐 How the encryption works
 

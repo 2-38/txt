@@ -23,6 +23,7 @@ import {
   createEmptyDocument,
   deriveArchiveKey,
   deriveDocumentKey,
+  describeDocument,
   documentAad,
   extractPlainText,
   isEmptyDocumentModel,
@@ -243,5 +244,38 @@ describe("archive metadata & helpers", () => {
     expect(MAX_ARCHIVE_TOTAL_BODY_BYTES).toBe(50 * 1024 * 1024);
     expect(MAX_ARCHIVE_META_CIPHERTEXT_BYTES).toBe(4096);
     expect(MAX_ARCHIVE_BODY_CIPHERTEXT_BYTES).toBe(1_048_576 + 16);
+  });
+});
+
+describe("what a list needs of a sheet (spec §21)", () => {
+  const sheet = (...texts: string[]): DocumentModel => ({
+    schemaVersion: 1,
+    blocks: texts.map((text, index) => ({ id: `8cf3a2b1-0000-4000-8000-0000000000${20 + index}`, type: "text", text })),
+    media: {},
+  });
+
+  it("is its first line with text and whether anything is in it", () => {
+    expect(describeDocument(sheet("\n  読みたい本  \n・海辺の図鑑"))).toEqual({ preview: "読みたい本", hasMedia: false, blank: false });
+    expect(describeDocument(createEmptyDocument())).toEqual({ preview: "", hasMedia: false, blank: true });
+    // A line of signs that nobody can see is no name; the next line is.
+    expect(describeDocument(sheet("\u200b\u200e\n\u00ad\n読みたい本")).preview).toBe("読みたい本");
+    expect(describeDocument(sheet("\u200b\u2060"))).toEqual({ preview: "", hasMedia: false, blank: false });
+  });
+
+  it("spec: the cut keeps something to see, however many invisible signs stand before it", () => {
+    const line = `${"\u200b".repeat(MAX_ARCHIVE_PREVIEW_CHARS)} 読みたい本`;
+    expect(describeDocument(sheet(line)).preview).toBe("読みたい本");
+    // By whole characters, also here: no half of a sign outside the BMP.
+    const books = `\u2060${"📚".repeat(MAX_ARCHIVE_PREVIEW_CHARS + 1)}`;
+    expect(describeDocument(sheet(books)).preview).toBe("📚".repeat(MAX_ARCHIVE_PREVIEW_CHARS));
+    expect(describeDocument(sheet("👨\u200d👩\u200d👧 の\u200b写真\r\u200b2枚")).preview).toBe("👨\u200d👩\u200d👧 の\u200b写真\r\u200b2枚");
+    // What a backup keeps is what it always kept.
+    expect(buildArchiveMeta(sheet(line), 0).preview).toBe("\u200b".repeat(MAX_ARCHIVE_PREVIEW_CHARS));
+    expect(buildArchiveMeta(sheet("\u200b\n読みたい本"), 0).preview).toBe("\u200b");
+  });
+
+  it("spec: a sheet with only a space or a line break is not a blank one", () => {
+    expect(describeDocument(sheet(" ")).blank).toBe(false);
+    expect(describeDocument(sheet("\n")).blank).toBe(false);
   });
 });

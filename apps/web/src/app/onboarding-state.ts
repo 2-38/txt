@@ -20,8 +20,8 @@ export interface IntroSlide {
 export const INTRO_SLIDES: readonly IntroSlide[] = [
   {
     id: "sheet",
-    title: t("1枚だけ"),
-    body: t("タイトルも一覧もありません。開けばすぐ書けて、自動で保存・同期されます。"),
+    title: t("すぐ書ける"),
+    body: t("タイトルも保存ボタンも要りません。自動で保存・同期され、白紙のシートも足せます。"),
   },
   {
     id: "passkey",

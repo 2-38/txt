@@ -43,6 +43,9 @@
      against the page width for the editor and the fixed layers alike. */
   --column-inline: max(var(--pad-inline), calc((100% - var(--measure)) / 2));
   --footer-height: 56px;
+  /* Real height of the bar and of an open software keyboard (viewport.ts). */
+  --bar: calc(var(--footer-height) + env(safe-area-inset-bottom, 0px));
+  --keyboard: 0px;
 }
 
 @media (min-width: 720px) {
@@ -96,6 +99,12 @@ body {
   padding: 0;
   background: var(--bg);
   color: var(--fg);
+}
+
+/* The line being written is scrolled clear of the bar, not behind it
+   (viewport.ts adds the software keyboard). */
+html {
+  scroll-padding-bottom: calc(var(--bar) + 28px);
 }
 
 body {
@@ -171,11 +180,20 @@ body {
   padding-inline: 14px;
 }
 
+/* A finger leaves no hover behind: on the bar a filled button means "open". */
 @media (hover: hover) {
   .button.secondary:hover,
   .button.ghost:hover {
     opacity: 1;
+  }
+
+  .button.secondary:hover,
+  .button.ghost:hover,
+  .icon-button:hover {
     background: var(--hover);
+  }
+
+  .button:is(.secondary:not(.is-danger), .ghost):hover {
     color: var(--fg);
   }
 }
@@ -183,6 +201,10 @@ body {
 .button.danger {
   background: var(--danger);
   color: var(--on-danger);
+}
+
+.button.secondary.is-danger {
+  color: var(--danger);
 }
 
 .button.compact {
@@ -204,7 +226,6 @@ body {
 
 .button:focus-visible,
 .icon-button:focus-visible,
-.menu-item:focus-visible,
 .coach-ok:focus-visible,
 .gate-details summary:focus-visible {
   outline: 2px solid var(--accent);
@@ -227,10 +248,6 @@ body {
   transition:
     background-color 160ms ease,
     transform 120ms var(--ease-out);
-}
-
-.icon-button:hover {
-  background: var(--hover);
 }
 
 .icon-button:active {
@@ -300,10 +317,29 @@ body {
   border-radius: 6px;
 }
 
-.editor .txt-media video,
-.editor .txt-media audio {
+.txt-media video,
+.txt-media audio {
   display: block;
   max-width: 100%;
+}
+
+/* A video that has no picture yet, or cannot have one: a quiet frame. The
+   width and height attributes arrive with its real size (spec §11.6). */
+.txt-media video {
+  height: auto;
+  border-radius: 6px;
+  background: var(--tint) var(--picture, none) center / 100% 100% no-repeat;
+}
+
+/* On a whole screen the box is the screen's shape, not the picture's. */
+.txt-media video:fullscreen {
+  border-radius: 0;
+  background: none;
+}
+
+.txt-media video:not([width]) {
+  width: 100%;
+  aspect-ratio: 16 / 9;
 }
 
 .editor .txt-media-placeholder {
@@ -338,12 +374,13 @@ body {
 
 .controls {
   position: fixed;
-  inset: auto 0 0 0;
+  inset: auto 0 var(--keyboard) 0;
   z-index: 5;
-  display: flex;
+  /* 添付 | open sheet and state | blank sheet | その他 */
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) 44px 44px;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  gap: 4px;
   /* The 44px buttons line up with the edges of the text column. */
   padding: 6px calc(var(--column-inline) - 10px);
   padding-bottom: calc(6px + env(safe-area-inset-bottom, 0px));
@@ -353,15 +390,216 @@ body {
   min-height: var(--footer-height);
 }
 
-.sync-status {
-  flex: 1;
+/* On the software keyboard: nothing to keep clear of below it. The bar goes on
+   behind the keys, which are glass in Safari — as far as Safari draws it: once
+   the page has been scrolled, it leaves out what is fixed down there. */
+.controls.on-keyboard {
+  padding-bottom: 6px;
+}
+
+.controls.on-keyboard::after {
+  content: "";
+  position: absolute;
+  inset: 100% 0 auto;
+  height: 100vh;
+  background: var(--bg);
+}
+
+.controls [aria-expanded="true"] {
+  background: var(--hover);
+}
+
+.sheet-slot {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
+  min-height: 44px;
+}
+
+.sheet-button,
+.leave-button,
+.text-button {
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 160ms ease;
+}
+
+.sheet-button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  max-width: 320px;
+  min-height: 44px;
+  padding: 3px 10px 4px;
+  border-radius: 14px;
+  animation: fade-in 160ms ease both;
+}
+
+.sheet-name {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: calc(20 / 14); /* grows with the letters where only those are enlarged */
+}
+
+.sheet-name > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sheet-name svg {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  color: var(--muted);
+}
+
+.sheet-line {
+  font-size: 12px;
+  line-height: calc(16 / 12);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.sync-status {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   min-height: 1.2em;
   font-size: 13px;
   color: var(--muted);
+}
+
+/* Under a name, the state takes the place of the quiet second line. */
+.sheet-button:not([hidden]) + .sync-status {
+  position: absolute;
+  inset: auto -6px 4px;
+  font-size: 12px;
+  line-height: calc(16 / 12);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.sheet-slot:has(.sync-status:not(:empty)) .sheet-line {
+  visibility: hidden;
+}
+
+/* Nothing can be saved or opened: the one message takes the place of all that
+   cannot be used now. */
+.controls:not(.is-guest):has(.sync-status:is([data-state="conflict"], [data-state="auth-expired"], [data-state="decrypt-failed"])) {
+  grid-template-columns: minmax(0, 1fr) 44px;
+
+  & :is(#attach-button, #sheet-button, #add-button) {
+    display: none;
+  }
+
+  & .sheet-slot {
+    grid-area: auto;
+    justify-content: flex-start;
+    padding-left: 10px;
+  }
+
+  & .sync-status {
+    position: static;
+    font-size: 13px;
+    line-height: 1.4;
+    white-space: normal;
+    pointer-events: auto;
+  }
+}
+
+/* A phone zoomed to 200 %: the name has a line of its own above the buttons. */
+@media (max-width: 279px) {
+  .controls:has(.sheet-button:not([hidden])) {
+    grid-template-columns: minmax(0, 1fr) 44px 44px;
+  }
+
+  .controls:has(.sheet-button:not([hidden])) .sheet-slot {
+    grid-area: 1 / 1 / 2 / -1;
+  }
+}
+
+/* Opened with a share link: what it is on the left, the way out on the right. */
+.controls.is-guest {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.is-guest .sheet-slot {
+  flex-direction: column;
+  align-items: flex-start;
+  padding-left: 10px;
+}
+
+.is-guest .sync-status {
+  font-size: 12px;
+  line-height: 16px;
+  text-align: left;
+}
+
+.is-guest .sync-status:empty {
+  display: none;
+}
+
+.guest-mode {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+}
+
+.leave-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 14px 0 10px;
+  border-radius: 999px;
+  font-size: 14px;
+}
+
+.leave-button svg {
+  width: 20px;
+  height: 20px;
+}
+
+.text-button {
+  flex: none;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: 999px;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+:is(.sheet-button, .leave-button, .text-button):active {
+  background: color-mix(in srgb, var(--fg) 12%, var(--bg));
+}
+
+@media (hover: hover) {
+  :is(.sheet-button, .leave-button, .text-button):hover {
+    background: var(--hover);
+  }
+}
+
+:is(.sheet-button, .leave-button, .text-button, .row, .link-field):focus-visible,
+.tray .icon-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 /* A shape next to the words, so state is never carried by colour alone. */
@@ -389,39 +627,9 @@ body {
   font-weight: 600;
   text-decoration: underline;
   text-underline-offset: 3px;
+  text-align: start;
   text-wrap: balance;
   cursor: pointer;
-}
-
-/*
- * It is never squeezed by what stands next to it: the name of the sheet gives
- * way first, and where that is not enough (320 px, large text) the message
- * takes a line of its own beside 「…」, whose 44px it keeps free.
- */
-.controls:has(.sync-status-action) {
-  flex-wrap: wrap;
-  justify-content: flex-start;
-  gap: 0;
-}
-
-.controls:has(.sync-status-action) .sheet-home {
-  flex: 99 0 auto;
-}
-
-.controls:has(.sync-status-action) .sheet-home-name {
-  flex: 1 1 auto;
-  width: 1em;
-  text-align: start;
-}
-
-.controls:has(.sync-status-action) .sync-status {
-  flex: 1 1 auto;
-  max-width: 100%;
-  padding-inline-end: 44px;
-}
-
-.controls:has(.sync-status-action) #more-button {
-  margin-inline-start: -44px;
 }
 
 .sync-status[data-state="saving"]::before {
@@ -461,7 +669,7 @@ body {
   position: fixed;
   left: var(--column-inline);
   right: var(--column-inline);
-  bottom: calc(var(--footer-height) + env(safe-area-inset-bottom, 0px) + 8px);
+  bottom: calc(var(--bar) + var(--keyboard) + 8px);
   z-index: 6;
   display: flex;
   flex-direction: column;
@@ -508,7 +716,7 @@ body {
   position: fixed;
   left: 0;
   right: 0;
-  bottom: calc(var(--footer-height) + env(safe-area-inset-bottom, 0px) + 12px);
+  bottom: calc(var(--bar) + var(--keyboard) + 12px);
   height: 0;
   z-index: 7;
   pointer-events: none;
@@ -1124,7 +1332,7 @@ body {
 }
 
 /* ------------------------------------------------------------------ */
-/* Dialog, menu & toast                                                */
+/* Dialog, tray & toast                                                */
 /* ------------------------------------------------------------------ */
 
 /*
@@ -1182,28 +1390,11 @@ body {
   }
 }
 
-.dialog-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 12px;
-}
-
 .dialog-title {
-  margin: 0;
+  margin: 0 0 12px;
   font-size: 18px;
   font-weight: 700;
-}
-
-.dialog-close {
-  margin: -10px -12px -10px 0;
-  color: var(--muted);
-}
-
-.dialog-close svg {
-  width: 20px;
-  height: 20px;
+  outline: none;
 }
 
 .dialog-body {
@@ -1273,141 +1464,580 @@ body {
   min-height: 44px;
 }
 
-/* 「その他」: a list of rows, bottom sheet on narrow screens (§4.6). */
-.dialog.dialog--menu {
-  width: min(380px, calc(100vw - 32px));
-  padding: 14px 10px 10px;
+/* A sentence of the app: it breaks only where phrases.ts allows it, or where a
+   phrase alone is wider than the line. */
+.phrases {
+  word-break: keep-all;
+  overflow-wrap: anywhere;
 }
 
-.dialog--menu .dialog-header {
-  padding: 0 6px 0 12px;
-  margin-bottom: 2px;
+/*
+ * The tray (§4.2): every list, its steps and their questions, on the bar.
+ * The bar stays clear and joins it, and goes on working.
+ */
+.tray {
+  position: fixed;
+  inset: auto 0 calc(var(--bar) + var(--keyboard)) 0;
+  flex-direction: column;
+  width: 100%;
+  max-width: none;
+  max-height: calc(100dvh - var(--bar) - var(--keyboard) - env(safe-area-inset-top, 0px) - 8px);
+  margin: 0 auto;
+  padding: 0;
+  border: 0;
+  border-radius: 20px 20px 0 0;
+  background: var(--surface);
+  color: var(--fg);
+  overflow: hidden auto; /* as a whole only where not even one row would fit */
+  opacity: 0;
+  transform: translateY(16px);
+  transition:
+    opacity 160ms var(--ease-out),
+    transform 200ms var(--ease-out),
+    overlay 200ms allow-discrete,
+    display 200ms allow-discrete;
 }
 
-.dialog--menu .dialog-title {
+.tray[open] {
+  display: flex;
+  opacity: 1;
+  transform: none;
+}
+
+@starting-style {
+  .tray[open] {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+}
+
+.tray::backdrop {
+  --shade: rgb(0 0 0 / 34%);
+  --edge: calc(var(--bar, 56px) + var(--keyboard, 0px));
+  background: linear-gradient(to top, transparent var(--edge), var(--shade) var(--edge));
+  opacity: 0;
+  transition:
+    opacity 160ms ease,
+    overlay 200ms allow-discrete,
+    display 200ms allow-discrete;
+}
+
+.tray[open]::backdrop {
+  opacity: 1;
+}
+
+@starting-style {
+  .tray[open]::backdrop {
+    opacity: 0;
+  }
+}
+
+@media (prefers-color-scheme: dark) {
+  .tray::backdrop {
+    --shade: rgb(0 0 0 / 56%);
+  }
+}
+
+/* On its way out it takes no tap; a lock leaves nothing on its way out. */
+.tray:not([open]),
+.tray:not([open])::backdrop {
+  pointer-events: none;
+}
+
+.tray.is-cut,
+.tray.is-cut::backdrop {
+  transition: none;
+}
+
+.controls:has([aria-expanded="true"]) {
+  background: var(--surface);
+  backdrop-filter: none;
+}
+
+.tray-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 52px;
+  padding: 4px 6px;
+}
+
+.tray-head .icon-button {
+  flex: none;
+  color: var(--muted);
+}
+
+.tray-head .icon-button svg {
+  width: 20px;
+  height: 20px;
+}
+
+.tray-title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 6px 0;
   font-size: 16px;
+  font-weight: 700;
+  line-height: 1.4;
+  outline: none;
 }
 
-.dialog--menu .dialog-body {
-  padding: 0 12px 6px;
+.tray-title:first-child {
+  padding-left: 14px;
+}
+
+/* The same page zoom: the title stays in one piece beside its two buttons. */
+@media (max-width: 279px) {
+  .tray-head {
+    gap: 0;
+  }
+
+  .tray-head .text-button {
+    margin-left: 8px;
+    padding: 0;
+    font-size: 13px;
+  }
+
+  .tray-title {
+    font-size: 14px;
+  }
+
+  .tray-title:first-child {
+    padding-left: 8px;
+  }
+}
+
+.tray-note {
+  flex: none;
+  margin: 0;
+  padding: 0 20px 8px;
   color: var(--muted);
   font-size: 13px;
+  line-height: 1.6;
 }
 
-.dialog--menu .dialog-actions {
-  flex-direction: column;
-  flex-wrap: nowrap;
-  gap: 2px;
-  margin-top: 4px;
+.tray-list {
+  min-height: 44px;
+  padding: 0 8px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
 }
 
-.menu-item {
+/* A line and a shadow at the edge say that the list goes on, or the whole tray
+   where that has to scroll. */
+.tray-list::before,
+.tray-list::after,
+.tray::after {
+  content: "";
+  position: sticky;
+  z-index: 1;
+  display: block;
+  height: 14px;
+  margin: 0 -8px;
+  pointer-events: none;
+  visibility: hidden;
+}
+
+.tray-list::before {
+  top: 0;
+  margin-bottom: -14px;
+  border-top: 1px solid var(--line);
+  background: linear-gradient(to bottom, color-mix(in srgb, var(--fg) 16%, transparent), transparent);
+}
+
+.tray::after {
+  flex: none;
+  margin-inline: 0;
+}
+
+.tray-list::after,
+.tray::after {
+  bottom: 0;
+  margin-top: -14px;
+  border-bottom: 1px solid var(--line);
+  background: linear-gradient(to top, color-mix(in srgb, var(--fg) 16%, transparent), transparent);
+}
+
+.tray-list.more-above::before,
+.tray-list.more-below::after,
+.tray.more-below::after {
+  visibility: visible;
+}
+
+.tray-foot {
+  flex: none;
+  padding: 0 8px;
+}
+
+.tray-group:last-child {
+  padding-bottom: 8px;
+}
+
+.tray-list:has(+ .tray-foot) .tray-group:last-child {
+  padding-bottom: 0;
+}
+
+.tray-group + .tray-group,
+.tray-list + .tray-foot::before {
+  margin-top: 6px;
+  padding-top: 7px;
+  background: linear-gradient(var(--line), var(--line)) center top / calc(100% - 24px) 1px no-repeat;
+}
+
+.tray-list + .tray-foot::before {
+  content: "";
+  display: block;
+}
+
+.tray-list.more-below + .tray-foot::before {
+  background: none;
+}
+
+.tray-lead {
+  margin: 0;
+  padding: 6px 12px 2px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.row {
   display: flex;
   align-items: center;
   gap: 14px;
   width: 100%;
   min-height: 46px;
-  padding: 10px 12px;
-  border: none;
+  padding: 7px 12px;
+  border: 0;
   border-radius: 12px;
   background: transparent;
   color: var(--fg);
   font: inherit;
   font-size: 15px;
+  line-height: 1.4;
   text-align: left;
-  cursor: pointer;
   -webkit-tap-highlight-color: transparent;
   transition: background-color 140ms ease;
 }
 
-.menu-item:hover {
-  background: var(--hover);
+button.row {
+  cursor: pointer;
 }
 
-.menu-item:disabled {
-  opacity: 0.48;
-  cursor: default;
+/* A name that arrives while a finger is down must not swallow the tap. */
+button.row > * {
+  pointer-events: none;
 }
 
-.menu-item:disabled:hover {
-  background: transparent;
-}
-
-.menu-item-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.menu-item-hint {
-  font-size: 12px;
-  color: var(--muted);
-  line-height: 1.4;
-}
-
-.menu-item .icon {
+.row .icon {
   flex: none;
   width: 20px;
   height: 20px;
   color: var(--muted);
 }
 
-.menu-item.danger,
-.menu-item.danger .icon {
-  color: var(--danger);
+.row > .icon:last-child:not(:first-child) {
+  width: 16px;
+  height: 16px;
+  margin-left: -6px;
 }
 
-.menu-separator {
-  height: 1px;
-  margin: 6px 12px;
+.row-letter {
+  flex: none;
+  width: 20px;
+  line-height: 20px;
+  text-align: center;
+  color: var(--muted);
+}
+
+.row-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.row-label {
+  overflow-wrap: anywhere;
+}
+
+.row.one-line .row-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row-hint {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted);
+  text-wrap: pretty;
+}
+
+.row:has(.row-end) .row-text {
+  flex-basis: auto;
+}
+
+.row-end {
+  flex-shrink: 99; /* its words break before those of the row do */
+  font-size: 13px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.row .text-button {
+  margin: -6px -10px -6px 0;
+}
+
+.row-waiting {
+  display: block;
+  width: min(9em, 100%);
+  height: 10px;
+  margin: 5.5px 0;
+  border-radius: 5px;
   background: var(--line);
 }
 
-.dialog--menu[open] .dialog-actions > * {
-  animation: rise-in 300ms var(--ease-out) both;
+.row[aria-current] {
+  background: var(--hover);
+  font-weight: 600;
 }
 
-.dialog--menu[open] .dialog-actions > :nth-child(2) { animation-delay: 20ms; }
-.dialog--menu[open] .dialog-actions > :nth-child(3) { animation-delay: 40ms; }
-.dialog--menu[open] .dialog-actions > :nth-child(4) { animation-delay: 60ms; }
-.dialog--menu[open] .dialog-actions > :nth-child(5) { animation-delay: 80ms; }
-.dialog--menu[open] .dialog-actions > :nth-child(6) { animation-delay: 100ms; }
-.dialog--menu[open] .dialog-actions > :nth-child(n + 7) { animation-delay: 120ms; }
+.row[aria-current] .icon {
+  color: var(--fg);
+}
 
-@media (max-width: 719px) {
-  .dialog.dialog--menu {
-    width: 100%;
-    max-width: 100%;
-    margin: auto 0 0;
-    border-radius: 22px 22px 0 0;
-    padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px));
-    transform: translateY(100%);
+.row.danger,
+.row.danger .icon {
+  color: var(--danger);
+}
+
+.row.is-muted .row-text {
+  color: var(--muted);
+}
+
+.row:disabled {
+  cursor: default;
+}
+
+.row:disabled :is(.icon, .row-label),
+.row[aria-busy] :is(.icon, .row-label, .text-button) {
+  opacity: 0.45;
+}
+
+/* The same beat as 「保存中」 in the bar. */
+.row-busy {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin-right: 4px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: pulse 1s ease-in-out infinite;
+}
+
+/* Lighter than the open row: two neighbours must not read as one. */
+@media (hover: hover) {
+  button.row:not(:disabled, [aria-current], [aria-busy]):hover {
+    background: color-mix(in srgb, var(--hover) 50%, transparent);
   }
+}
 
-  .dialog.dialog--menu[open] {
-    transform: none;
+button.row:not(:disabled):active {
+  background: color-mix(in srgb, var(--fg) 12%, var(--surface));
+}
+
+.switch {
+  flex: none;
+  position: relative;
+  width: 44px;
+  height: 26px;
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--fg) 34%, var(--surface));
+  transition: background-color 160ms ease;
+}
+
+.switch::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--surface);
+  transition: transform 160ms var(--ease-out);
+}
+
+[aria-checked="true"] .switch {
+  background: var(--fg);
+}
+
+[aria-checked="true"] .switch::after {
+  transform: translateX(18px);
+}
+
+.tray-body {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 0 20px 14px;
+  overflow-y: auto;
+  font-size: 14px;
+  line-height: 1.7;
+}
+
+/* With a text to look at, that is what gives way; what will happen stays in sight. */
+.tray-body:has(.tray-preview) {
+  flex: 0 1 auto;
+  min-height: 112px;
+}
+
+.tray-body.more-below {
+  mask-image: linear-gradient(to top, transparent, #000 32px);
+}
+
+.tray-body p {
+  margin: 0;
+}
+
+.tray-preview {
+  flex: none;
+  max-height: 168px;
+  overflow: auto;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--tint);
+  font-size: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+
+.link-field {
+  width: 100%;
+  height: 46px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--tint);
+  color: var(--fg);
+  font: inherit;
+  text-overflow: ellipsis;
+}
+
+/* One below the other: the lowest one, under the resting finger, changes nothing. */
+.tray-actions {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 2px 20px 16px;
+}
+
+.tray-say:empty {
+  display: none;
+}
+
+.tray-say,
+.tray-keys {
+  flex: none;
+  margin: 0;
+  padding: 6px 20px 12px;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.tray-say,
+.tray-failed {
+  color: var(--danger);
+}
+
+.tray-failed {
+  font-size: 13px;
+}
+
+.tray-keys {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* Over the full-screen past backups there is no bar to stand on. */
+.tray[data-place="page"],
+.tray[data-place="page"]::backdrop {
+  --bar: 0px;
+  --keyboard: 0px;
+}
+
+.tray[data-place="page"] .tray-actions {
+  padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+}
+
+/* Wide: the same list as a small panel above the button that opened it. */
+@media (min-width: 720px) {
+  .tray {
+    width: 380px;
+    bottom: calc(var(--bar) + var(--keyboard) + 8px);
+    max-height: calc(100dvh - var(--bar) - var(--keyboard) - 16px);
+    border-radius: 16px;
+    box-shadow: var(--shadow);
+    clip-path: inset(-80px -80px -8px); /* no shadow on the bar, where the open button lies */
+    transform: translateY(8px);
   }
 
   @starting-style {
-    .dialog.dialog--menu[open] {
-      transform: translateY(100%);
+    .tray[open] {
+      transform: translateY(8px);
     }
+  }
+
+  /* The name stands 24px left of the middle: one button before it, two after. */
+  .tray[data-place="sheets"] {
+    margin-left: calc(50% - 190px - 24px);
+  }
+
+  .tray[data-place="more"] {
+    margin-right: calc(var(--column-inline) - 10px);
+  }
+
+  .tray[data-place="page"] {
+    --bar: 68px;
+    margin-right: var(--column-inline);
+  }
+
+  .tray[data-place="page"] .tray-actions {
+    padding-bottom: 16px;
+  }
+
+  .tray::backdrop {
+    background: transparent;
+  }
+
+  .controls:has([aria-expanded="true"]) {
+    background: var(--bg);
   }
 }
 
 .toast {
   position: fixed;
-  left: 50%;
-  bottom: calc(var(--footer-height) + env(safe-area-inset-bottom, 0px) + 16px);
-  translate: -50% 0;
+  inset-inline: 16px;
+  bottom: calc(var(--bar) + var(--keyboard) + 16px);
   z-index: 40;
-  max-width: calc(100vw - 32px);
+  width: fit-content;
+  margin-inline: auto;
   padding: 9px 16px;
-  border-radius: 999px;
+  border-radius: 20px;
   background: var(--fg);
   color: var(--bg);
   font-size: 13px;
+  text-align: center;
+  text-wrap: balance;
   box-shadow: var(--shadow);
 }
 
@@ -1446,47 +2076,43 @@ body {
 .archives-header-inner {
   display: flex;
   align-items: center;
-  gap: 8px;
-  min-height: 52px;
+  gap: 4px;
+  min-height: 56px;
   padding: 4px var(--column-inline);
 }
 
 .archives-header-inner .icon-button {
   flex: none;
+  color: var(--muted);
+}
+
+/* The signs, not their 44px round targets, stand at the edges of the column. */
+#archives-back {
+  margin-left: -12px;
+}
+
+#archives-close {
+  margin-right: -12px;
 }
 
 .archives-heading {
   flex: 1;
   min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
 }
 
 .archives-title {
   margin: 0;
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 700;
-  line-height: 1.3;
+  line-height: 1.35;
   outline: none;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .archives-subtitle {
   margin: 0;
   font-size: 12px;
   color: var(--muted);
-  line-height: 1.3;
-  font-variant-numeric: tabular-nums;
-}
-
-.archives-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex: none;
+  line-height: 1.4;
 }
 
 .archives-body {
@@ -1518,8 +2144,10 @@ body {
   transition: background-color 140ms ease, border-color 140ms ease;
 }
 
-.archive-item:hover {
-  background: var(--hover);
+@media (hover: hover) {
+  .archive-item:hover {
+    background: var(--hover);
+  }
 }
 
 .archive-item:focus-visible {
@@ -1571,7 +2199,16 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 12px;
+}
+
+/* Two halves; one below the other where the words need more. */
+.archives-footer .button {
+  flex: 1 1 0;
+  min-width: max-content;
+  max-width: 240px;
+  padding-inline: 14px;
 }
 
 .archives-detail-surface {
@@ -1603,12 +2240,6 @@ body {
   max-width: 100%;
   height: auto;
   border-radius: 6px;
-}
-
-.archives-detail-surface .txt-media video,
-.archives-detail-surface .txt-media audio {
-  display: block;
-  max-width: 100%;
 }
 
 .archives-detail-surface .txt-media-placeholder {
@@ -1781,46 +2412,6 @@ body {
   }
 }
 
-.sheet-home {
-  min-height: 44px;
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  max-width: min(55vw, 320px);
-  padding: 0 8px;
-  white-space: nowrap;
-  border: 0;
-  border-radius: 12px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  font-size: 14px;
-  cursor: pointer;
-}
-
-.sheet-home-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.sheet-home:hover {
-  background: var(--hover);
-}
-
-.sheet-home:focus-visible {
-  outline: 2px solid currentColor;
-  outline-offset: -2px;
-}
-
-.menu-item[data-value^="sheet-open:"] .menu-item-text {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
 .link-preview {
   width: min(100%, 680px);
   min-height: 100dvh;
@@ -1856,15 +2447,4 @@ body {
 .link-preview-actions a {
   color: inherit;
   padding-block: 12px;
-}
-
-.sheet-link-field {
-  width: 100%;
-  min-height: 44px;
-  color: var(--fg);
-  background: var(--bg);
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  padding-inline: 12px;
-  font: inherit;
 }

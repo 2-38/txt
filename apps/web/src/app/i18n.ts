@@ -39,48 +39,62 @@ const EN: Record<string, string> = {
   メイン: "Main",
   追加シート: "Extra sheet",
   "追加シート {number}": "Extra sheet {number}",
-  "‹ メイン": "‹ Main",
-  "{sheet}を編集中。メインに戻る": "Editing {sheet}. Return to Main",
   白紙のシート: "Blank sheet",
   白紙のシートを追加: "Add blank sheet",
   "追加 {count} / {limit} 枚 · 非表示 {hidden} 枚": "{count} / {limit} extra sheets · {hidden} hidden",
-  "追加シートが上限に達しています。非表示のシートも上限に含まれます。": "The extra-sheet limit has been reached. Hidden sheets count toward this limit.",
   "別のタブの下書きをこのタブに取り込みますか。": "Import the draft from another tab into this one?",
   取り込まない: "Skip import",
-  復元点から戻す: "Restore from checkpoint",
-  復元するシートを選ぶ: "Choose a sheet to restore",
-  "現在の内容を復元点に置き換え、このシートの共有リンクを失効します。": "Restore this content and revoke the sheet’s share links.",
+  共同編集の前に戻す: "Undo shared edits",
+  共同編集の前に戻しますか: "Undo shared edits?",
+  "共同編集用リンクを作ったときの内容に戻します。このシートの共有リンクは使えなくなります。": "Goes back to the content from when the edit link was made. This sheet's share links stop working.",
   "保存日時 {date} · 添付 {count} 件": "Saved {date} · {count} attachments",
   この内容に戻す: "Restore this content",
   "シートを復元できませんでした。": "Couldn't restore the sheet.",
+  "ほかに {count} 枚": "{count} more",
+  "非表示 {count} 枚": "{count} hidden",
+  "{sheet}。{line}。シートの一覧を開く": "{sheet}. {line}. Open the list of sheets",
+  "↑ ↓ と Enter で開く · N で白紙": "↑ ↓ and Enter to open · N for a blank sheet",
+  "このシートは、まだ白紙です。": "This sheet is still blank.",
+  "追加は8枚まで（非表示も数えます）。空にしたシートはまた使えます。": "Up to 8 extra sheets, hidden ones included. A sheet you empty can be used again.",
+  "追加は8枚まで（非表示も数えます）。白紙のシートが「整理」にあります。": "Up to 8 extra sheets, hidden ones included. There is a blank sheet under Organize.",
+  "追加は8枚まで（非表示も数えます）。一覧に、共有したことのある白紙のシートがあります。": "Up to 8 extra sheets, hidden ones included. The list has a blank sheet that was shared before.",
+  整理: "Organize",
   シートを整理: "Organize sheets",
-  編集中: "Current sheet",
-  "再表示 · {sheet}": "Show · {sheet}",
-  "非表示 · {sheet}": "Hide · {sheet}",
-  "非表示にしたシートは、ここから再表示できます。": "You can show hidden sheets again here.",
+  "オフにすると一覧から隠れます。本文は消えません。": "Switch a sheet off to hide it from the list. Nothing is deleted.",
+  "ほかのシートへ移ると隠れます": "Hides once you leave it",
+  いつも表示: "Always shown",
+  "読み込めませんでした。通信を確認してください。": "Couldn't load this. Check your connection.",
+  "シートの表示を変更できませんでした。通信を確認してください。": "Couldn't hide or show the sheet. Check your connection.",
   "シートを開けませんでした。": "Couldn't open the sheet.",
   "切り替える前に、このシートの同期を完了してください。": "Finish syncing this sheet before switching.",
+  "このシートは、まだ同期されていません。通信を確認してください。": "This sheet isn't synced yet. Check your connection.",
+  "共同編集の前の内容に戻しました。": "Back to the content from before shared editing.",
 
   共有されたメモ: "Shared note",
   追加シートとして取り込む: "Import as a sheet",
   取り込む: "Import",
   このシートを共有: "Share this sheet",
-  "リンクを持つ人は、このシートを開けます。共同編集用リンクを作ると現在の内容を復元点に保存します。": "Anyone with the link can open this sheet. Creating an edit link saves a checkpoint of the current content.",
+  "リンクを持つ人は、このシートを開けます。": "Anyone with the link can open this sheet.",
+  "いまの内容は、あとで戻せるように残します。": "Keeps the current content so you can go back.",
   閲覧用リンクを作成: "Create view link",
   共同編集用リンクを作成: "Create edit link",
-  閲覧用リンクを失効: "Revoke view link",
-  共同編集用リンクを失効: "Revoke edit link",
-  "以前のリンクは失効します。": "This replaces the previous link.",
-  "リンクを失効しました。": "Link revoked.",
+  "前のリンクは使えなくなります。": "The previous link stops working.",
+  "前のリンクは使えなくなり、戻せる内容もいまの内容に変わります。": "The previous link stops working, and the content you can go back to becomes the current one.",
+  "戻せる内容が、いまの内容に変わります。": "The content you can go back to becomes the current one.",
+  閲覧用リンクを無効にする: "Turn off view link",
+  共同編集用リンクを無効にする: "Turn off edit link",
+  "リンクを無効にしました。": "Link turned off.",
+  "リンクを無効にできませんでした。通信を確認してください。": "Couldn't turn off the link. Check your connection.",
   閲覧用リンク: "View link",
   共同編集用リンク: "Edit link",
   共有リンク: "Share link",
   "共有リンクの操作を完了できませんでした。": "Couldn't complete the share link operation.",
+  閲覧専用: "Read only",
+  共同編集: "Shared editing",
+  "まだ送信できていません。もう一度押すと、この端末に残して閉じます。": "Not sent yet. Press again to close; your text stays on this device.",
   "共有リンクを確認してください。": "Check the share link.",
   "共有シートを開けませんでした。": "Couldn't open the shared sheet.",
   "リンクが有効か、通信と端末の時刻を確認してください。": "Check the link, your connection, and this device's clock.",
-  "閲覧専用 · 閉じる": "View only · Close",
-  "共同編集 · 閉じる": "Editing together · Close",
 
   // Gate / auth
   "メールアドレスなしで、1枚のテキストを。": "One sheet of text, no email address.",
@@ -100,6 +114,11 @@ const EN: Record<string, string> = {
     "Use another supported passkey, or a recovery key.",
   別のパスキーを試す: "Try another passkey",
   "ロックしました。": "Locked.",
+  "まだ保存できていない文があります": "Some text isn't saved yet",
+  "送信も、この端末への保存もできませんでした。いまロックすると、この文は消えます。":
+    "It couldn't be sent or kept on this device. If you lock now, that text is lost.",
+  "ロックしない": "Don't lock",
+  "消してロックする": "Lock and lose the text",
   接続できません: "Can't connect",
   "ネットワークを確認して、もう一度お試しください。": "Check your network and try again.",
   登録を完了してください: "Finish setting up",
@@ -130,8 +149,8 @@ const EN: Record<string, string> = {
   "復旧キーを入力してください。": "Enter your recovery key.",
   "復旧しています……": "Recovering…",
   "復旧が完了しました。": "Recovery complete.",
-  "復旧キーの保存を確認できませんでした。設定から再度表示できます。":
-    "Couldn't confirm that you saved the recovery key. You can display it again from Settings.",
+  "復旧キーの保存を確認できませんでした。「その他」の「パスキーとアカウント」から新しく作れます。":
+    "Couldn't confirm that you saved the recovery key. You can make a new one under More, Passkeys and account.",
 
   // Editor / sync status / media
   "この画像を表示できません。": "This image can't be displayed.",
@@ -141,7 +160,7 @@ const EN: Record<string, string> = {
   取消: "Cancel",
   保存中: "Saving",
   同期済み: "Synced",
-  "端末に保存済み・未同期": "Saved on this device · Not synced",
+  "端末に保存済み・未同期": "Not synced, kept here",
   競合を確認してください: "Please review the conflict",
   再ログインが必要です: "You need to sign in again",
   読み込み中: "Loading",
@@ -185,22 +204,33 @@ const EN: Record<string, string> = {
   "パスキーの作成が完了しませんでした。": "Passkey creation didn't complete.",
   "パスキーの操作が完了しませんでした。": "The passkey operation didn't complete.",
 
-  // Passkeys and sessions
-  パスキーとセッション: "Passkeys and sessions",
+  // Passkeys and account
+  パスキーとアカウント: "Passkeys and account",
+  "今までの復旧キーは使えなくなります。": "The old one stops working.",
+  復旧キーを更新: "Make a new recovery key",
+  "30日間パスキーなしで開く": "No passkey for 30 days",
+  この端末だけ: "This device only",
+  次はパスキーで開く: "Ask for the passkey next time",
+  "いまは {date} までパスキーなしで開けます。": "Opens without it until {date}.",
+  "この端末では {date} までパスキーなしで開けます。": "This device opens without a passkey until {date}.",
+  "次回はパスキーが必要です。": "You'll need your passkey next time.",
+  ログアウト: "Log out",
+  パスキーとログイン状況: "Passkeys and logins",
   パスキー: "Passkeys",
-  セッション: "Sessions",
-  "パスキー{number}（{date} 登録）": "Passkey {number} (added {date})",
-  "（いま使用中）": " (in use now)",
-  "このブラウザー（{date} 開始）": "This browser (since {date})",
-  "別のセッション（{date} 開始）": "Another session (since {date})",
-  "失効: {name}": "Revoke: {name}",
-  "終了: {name}": "End: {name}",
-  パスキーを失効しますか: "Revoke this passkey?",
+  "パスキー {number}": "Passkey {number}",
+  "{date} 登録": "Added {date}",
+  いま使用中: "in use now",
+  無効にする: "Turn off",
+  パスキーを無効にしますか: "Turn off this passkey?",
+  "パスキーを無効にしました。": "Passkey turned off.",
+  ログイン中: "Logged in",
+  このブラウザー: "This browser",
+  別のブラウザー: "Another browser",
+  "{date} から": "Since {date}",
+  "別のブラウザーをログアウトしました。": "The other browser is logged out.",
+  "別のブラウザーをログアウトできませんでした。通信を確認してください。": "Couldn't log out the other browser. Check your connection.",
   "このパスキーでは今後開けなくなります。ほかのパスキーと復旧キーは変わりません。":
     "This passkey will no longer open the sheet. Your other passkeys and your recovery key are unchanged.",
-  失効する: "Revoke",
-  "パスキーを失効しました。": "Passkey revoked.",
-  "セッションを終了しました。": "Session ended.",
 
   "本文が上限（1MiB）を超えているため保存できません。内容は端末に保持しています。":
     "The sheet is over the 1 MiB limit and can't be saved. Your text is kept on this device.",
@@ -216,9 +246,10 @@ const EN: Record<string, string> = {
     "Recovery was not completed because the new recovery key was not confirmed as saved. Your current recovery key still works.",
 
   // "More" menu
-  いまの1枚を保管して白紙にする: "Archive this sheet and start blank",
+  いまの1枚を保管して白紙にする: "Archive and start blank",
   過去のバックアップ: "Past backups",
-  "過去のバックアップ（{count}件）": "Past backups ({count})",
+  "{count}件": "{count}",
+  読み取り専用: "Read-only",
   空のシートは保管できません: "Cannot archive an empty sheet",
   添付のアップロード中は実行できません: "Wait for attachment uploads to finish",
   "文字入力を確定してからやり直してください。": "Finish text composition and try again.",
@@ -228,12 +259,11 @@ const EN: Record<string, string> = {
   保管して白紙にする: "Archive and clear",
   "保管して新しい白紙にしました。": "Archived and reset to a blank sheet.",
   "保管できませんでした: {message}": "Couldn't archive: {message}",
-  "過去のバックアップ（読み取り専用）": "Past backup (read-only)",
   全文コピー: "Copy all",
   削除: "Delete",
   "過去のバックアップはまだありません。": "No past backups yet.",
   "「いまの1枚を保管して白紙にする」で、現在の内容を読み取り専用として保管できます。":
-    "Use \"Archive this sheet and start blank\" to freeze your current sheet as a read-only backup.",
+    "Use \"Archive and start blank\" to freeze your current sheet as a read-only backup.",
   "（添付のみ）": "(Attachments only)",
   "（本文なし）": "(No text)",
   "（読み込めません）": "(Unable to decrypt)",
@@ -254,37 +284,26 @@ const EN: Record<string, string> = {
   今の未保存内容を新しい白紙に書く: "Write my unsaved changes to the new blank sheet",
   破棄して白紙に合わせる: "Discard and match the blank sheet",
   "別端末で保管して白紙に戻されました。": "Archived and reset on another device.",
-  この端末の保持を解除: "Stop keeping on this device",
-  "この端末に保持（30日）": "Keep on this device (30 days)",
-  "この端末ではパスキーなしで開けます（{date} まで）。":
-    "You can open it on this device without a passkey (until {date}).",
-  "この1枚に関する操作です。": "Actions for this sheet.",
   今すぐロック: "Lock now",
   パスキーを追加: "Add a passkey",
-  復旧キーを更新: "Rotate recovery key",
   使い方: "How to use",
   "txt を紹介する": "Share txt",
-  セッションを終了: "End session",
   アカウントを削除: "Delete account",
   "リンクをコピーしました。": "Link copied.",
   "共有できませんでした。アドレスバーのURLを共有してください。":
     "Couldn't share. Please share the URL from the address bar.",
-  "この端末に保持しました（{date} まで）。": "Kept on this device (until {date}).",
   "保持できませんでした: {message}": "Couldn't keep it on this device: {message}",
-  "この端末の保持を解除しました。次回はパスキーが必要です。":
-    "Device keeping removed. You'll need your passkey next time.",
   "パスキーを追加しました。": "Passkey added.",
   アカウントを削除しますか: "Delete your account?",
   "本文・添付・鍵が削除され、元に戻せません。":
     "Your sheet, attachments and keys will be deleted and can't be restored.",
   削除する: "Delete",
   言語: "Language",
-  "表示言語を選んでください。": "Choose the display language.",
 
   // Onboarding
-  "1枚だけ": "Just one sheet",
-  "タイトルも一覧もありません。開けばすぐ書けて、自動で保存・同期されます。":
-    "No titles, no lists. Open it and write — it saves and syncs automatically.",
+  すぐ書ける: "Just write",
+  "タイトルも保存ボタンも要りません。自動で保存・同期され、白紙のシートも足せます。":
+    "No titles, no save button. It saves and syncs automatically, and you can add blank sheets.",
   "メールアドレスもパスワードも要りません。指紋・顔・端末のロック解除などで開きます。":
     "No email address, no password. Open it with your fingerprint, face, or device unlock.",
   端末で暗号化: "Encrypted on your device",
@@ -400,6 +419,9 @@ export function applyStaticLocale(): void {
   setText(".empty-hint", t("ここから書く。自動で保存されます。"));
   setAttr("#attach-button", "title", t("添付"));
   setAttr("#attach-button", "aria-label", t("添付"));
+  setAttr("#add-button", "title", t("白紙のシートを追加"));
+  setAttr("#add-button", "aria-label", t("白紙のシートを追加"));
+  setText("#leave-button span", t("閉じる"));
   setAttr("#more-button", "title", t("その他"));
   setAttr("#more-button", "aria-label", t("その他"));
   setText(".gate-details summary", t("復旧キーで開く"));
@@ -411,5 +433,4 @@ export function applyStaticLocale(): void {
   setAttr("#archives-back", "aria-label", t("戻る"));
   setAttr("#archives-close", "title", t("閉じる"));
   setAttr("#archives-close", "aria-label", t("閉じる"));
-  setAttr(".dialog-close", "aria-label", t("閉じる"));
 }

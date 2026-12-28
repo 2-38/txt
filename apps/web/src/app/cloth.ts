@@ -22,10 +22,9 @@ export function hangCloth(layer: HTMLElement, falls: boolean): void {
   cancelExit(layer);
   layer.classList.remove("is-falling");
   layer.inert = false;
-  if (layer.hidden) {
-    layer.hidden = false;
-    layer.scrollTop = 0; // hung anew, from its first word
-  }
+  const anew = falls || layer.hidden;
+  layer.hidden = false;
+  if (anew) layer.scrollTop = 0; // from its first word
   if (falls) replayEnter(layer, "is-falling");
   tintBrowserBar(true);
 }

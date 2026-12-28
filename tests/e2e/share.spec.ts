@@ -6,6 +6,7 @@ import { expect, test } from "@playwright/test";
 
 import { installVirtualAuthenticator } from "./helpers/authenticator.ts";
 import { registerViaOnboarding } from "./helpers/onboarding.ts";
+import { openMore, row } from "./helpers/tray.ts";
 
 const BASE = process.env.TXT_BASE_URL ?? "http://localhost:8799";
 
@@ -45,8 +46,8 @@ test("shares only the app URL and the introduction", async ({ page }) => {
   await page.locator("#editor-host .ProseMirror").click();
   await page.keyboard.type("ひみつのメモ");
 
-  await page.getByRole("button", { name: "その他" }).click();
-  await page.locator("dialog[open]").getByRole("button", { name: "txt を紹介する" }).click();
+  await openMore(page);
+  await row(page, "txt を紹介する").click();
 
   const shared = await page.evaluate(() => (window as unknown as { __shared: ShareData[] }).__shared);
   expect(shared).toHaveLength(1);
@@ -66,8 +67,8 @@ test("copies the link where the share sheet is unavailable", async ({ page, cont
   await registerViaOnboarding(page);
   await expect(page.locator("#app")).toBeVisible({ timeout: 30000 });
 
-  await page.getByRole("button", { name: "その他" }).click();
-  await page.locator("dialog[open]").getByRole("button", { name: "txt を紹介する" }).click();
+  await openMore(page);
+  await row(page, "txt を紹介する").click();
   await expect(page.locator("#toast")).toHaveText("リンクをコピーしました。");
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(`${new URL(BASE).origin}/`);
 });

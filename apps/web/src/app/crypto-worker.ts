@@ -24,7 +24,7 @@ import {
 import { fromBase64Url, toBase64Url } from "../../../../packages/protocol/src/base64url.ts";
 import { repairOrphanedMedia, validateDocument } from "../../../../packages/protocol/src/document.ts";
 import type { DocumentModel, MediaInfo } from "../../../../packages/protocol/src/document.ts";
-import { validateArchiveMeta } from "../../../../packages/protocol/src/archive.ts";
+import { describeDocument, validateArchiveMeta } from "../../../../packages/protocol/src/archive.ts";
 import type { ArchiveMeta } from "../../../../packages/protocol/src/archive.ts";
 
 interface UnlockMessage {
@@ -53,6 +53,8 @@ interface EncryptMessage {
 interface DecryptMessage {
   type: "decrypt-document";
   requestId: string;
+  /** Answer with its first line and whether it is blank, not with the document (§21). */
+  describe?: boolean;
   mutationId: string;
   encryptedRevision: number;
   formatVersion: number;
@@ -211,6 +213,10 @@ async function handleDecryptDocument(message: DecryptMessage): Promise<void> {
         requestId: message.requestId,
         reason: `validation: ${issues.join("; ")}`,
       });
+      return;
+    }
+    if (message.describe) {
+      post({ type: "described-document", requestId: message.requestId, content: describeDocument(repaired.document) });
       return;
     }
     post({
@@ -429,6 +435,8 @@ self.addEventListener("message", (event: MessageEvent<Incoming>) => {
     try {
       switch (message.type) {
         case "unlock": {
+          // The reader of the sheet names is unlocked once per sheet (§21).
+          session?.vaultKey.fill(0);
           session = {
             vaultKey: message.vaultKey,
             accountId: message.accountId,

@@ -19,8 +19,7 @@ describe("i18n (default environment)", () => {
 
   it("returns the Japanese source unchanged, with placeholders filled", () => {
     expect(t("閉じる")).toBe("閉じる");
-    expect(t("この端末に保持しました（{date} まで）。", { date: "2026/11/24" }))
-      .toBe("この端末に保持しました（2026/11/24 まで）。");
+    expect(t("{date} まで", { date: "2026/11/24" })).toBe("2026/11/24 まで");
     expect(t("通信に失敗しました ({code}): {message}", { code: "X", message: "y" }))
       .toBe("通信に失敗しました (X): y");
   });
@@ -28,7 +27,7 @@ describe("i18n (default environment)", () => {
   it("keeps onboarding labels and share text in Japanese by default", () => {
     const state = createIntro("register");
     expect(primaryLabel(state)).toBe("次へ");
-    expect(INTRO_SLIDES[0]?.title).toBe("1枚だけ");
+    expect(INTRO_SLIDES[0]?.title).toBe("すぐ書ける");
     expect(SHARE_TEXT).toContain("メールアドレスなしで、1枚のテキストを。");
   });
 });
@@ -62,8 +61,8 @@ describe("i18n (browser language detection)", () => {
     expect(mod.getLocale()).toBe("en");
     expect(mod.localeTag()).toBe("en-US");
     expect(mod.t("閉じる")).toBe("Close");
-    expect(mod.t("この端末に保持しました（{date} まで）。", { date: "Nov 24, 2026" }))
-      .toBe("Kept on this device (until Nov 24, 2026).");
+    expect(mod.t("この端末では {date} までパスキーなしで開けます。", { date: "Nov 24, 2026" }))
+      .toBe("This device opens without a passkey until Nov 24, 2026.");
     expect(mod.t("通信に失敗しました ({code}): {message}", { code: "X", message: "y" }))
       .toBe("Communication failed (X): y");
   });

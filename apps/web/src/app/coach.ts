@@ -53,6 +53,7 @@ export function showCoachMarks(layer: HTMLElement, hints: CoachHint[]): () => vo
   };
 
   ok.addEventListener("click", dismiss);
+  ok.addEventListener("mousedown", (event) => event.preventDefault()); // the caret stays where it is
   document.addEventListener("keydown", dismiss, true);
   document.addEventListener("beforeinput", dismiss, true);
   document.addEventListener("compositionstart", dismiss, true);

@@ -48,7 +48,7 @@ function harness(players: Player[] = []) {
     bridge: {}, unlocked: {}, sessionGeneration: 1, documentId: "doc",
     document: { media: { existing: info } as Record<string, typeof info> },
     editor: { insertMedia, isSafePoint: () => !composing.active, state: { doc: { content: { size: 10 } } } },
-    sync: { noteCommittedChange }, attaching: new Map(), serviceWorkerReady: true,
+    sync: { noteCommittedChange, held: null as object | null }, attaching: new Map(), serviceWorkerReady: true,
   };
   let holdMetadata = false;
   const context = {
@@ -56,7 +56,7 @@ function harness(players: Player[] = []) {
     serviceWorkerBridge: { ready: true, updateMedia: (media: Record<string, typeof info>) => {
       updates.push({ ...media });
       return holdMetadata && media.uploaded ? metadataAck.promise : Promise.resolve(true);
-    } }, mediaReady: Promise.resolve(true), HTMLMediaElement: Player,
+    } }, mediaReady: Promise.resolve(true), sheetIsClear: (): Promise<void> | undefined => undefined, HTMLMediaElement: Player, videoStills: { retry: vi.fn() },
     AbortController, DOMException, crypto: { randomUUID: () => "placeholder" },
     window: { setTimeout: (handler: () => void, ms: number) => setTimeout(handler, ms) }, Promise, Error,
     t: (text: string) => text, errorText: (error: Error) => error.message,
@@ -75,6 +75,7 @@ function harness(players: Player[] = []) {
   return {
     ...integration, state, completion, metadataAck, updates, insertMedia, noteCommittedChange, toast, composing,
     holdMetadata: () => { holdMetadata = true; },
+    search: (done: Promise<void>) => { context.sheetIsClear = () => done; },
     cancel: () => {
       const entry = state.attaching.get("placeholder");
       expect(entry).toBeDefined();
@@ -130,6 +131,27 @@ describe("main attachment cancellation and stream materialization", () => {
     expect(h.insertMedia).toHaveBeenCalledWith("uploaded", "video", 2);
     expect(h.noteCommittedChange).toHaveBeenCalledOnce();
     expect(h.state.document.media.uploaded).toBe(info);
+  });
+  it("spec: an attachment waits until it is known which sheet the page belongs to (§21)", async () => {
+    const h = harness();
+    const known = deferred<void>();
+    h.search(known.promise);
+    const pending = h.attachFiles([{}], 2);
+    await flush();
+    expect(h.state.attaching.size).toBe(0);
+    known.resolve();
+    await flush();
+    h.completion.resolve({ mediaId: "uploaded", info });
+    await pending;
+    expect(h.insertMedia).toHaveBeenCalledWith("uploaded", "video", 2);
+  });
+  it("spec: words that have found no sheet take no attachment, and the user is told (§21)", async () => {
+    const h = harness();
+    h.state.sync.held = {};
+    await h.attachFiles([{}], 2);
+    expect(h.state.attaching.size).toBe(0);
+    expect(h.insertMedia).not.toHaveBeenCalled();
+    expect(h.toast).toHaveBeenCalledOnce();
   });
   it("spec: an upload that finishes during an IME composition is inserted only once the input has settled", async () => {
     const h = harness();

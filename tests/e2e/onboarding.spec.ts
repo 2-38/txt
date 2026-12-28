@@ -13,6 +13,7 @@ import type { Page } from "@playwright/test";
 
 import { installVirtualAuthenticator } from "./helpers/authenticator.ts";
 import { registerViaOnboarding } from "./helpers/onboarding.ts";
+import { closeTray, openAccount, openMore, row, tray } from "./helpers/tray.ts";
 
 const BASE = process.env.TXT_BASE_URL ?? "http://localhost:8799";
 
@@ -28,7 +29,7 @@ test("walks through the intro with buttons and the keyboard", async ({ page }) =
   const intro = page.locator("#intro");
   await expect(intro).toBeVisible();
   await expect(page.locator("#intro-progress")).toHaveText("1 / 4");
-  await expect(introTitle(page)).toContainText("1枚だけ");
+  await expect(introTitle(page)).toContainText("すぐ書ける");
   await expect(intro.getByRole("button", { name: "やめる" })).toBeVisible();
 
   await intro.getByRole("button", { name: "次へ" }).click();
@@ -96,6 +97,8 @@ test("registers from the last slide and guides the first edit", async ({ page, c
   await expect(page.locator("#empty-hint")).toBeVisible();
   await expect(page.locator("#editor-host .ProseMirror")).toBeFocused();
 
+  // Read and put away with a click: the caret is still in the text.
+  await page.locator("#coach").getByRole("button", { name: "わかった" }).click();
   await page.keyboard.type("はじめの一行");
   await expect(page.locator("#coach")).toHaveAttribute("hidden", "");
   await expect(page.locator("#empty-hint")).toBeHidden();
@@ -110,20 +113,29 @@ test("organises 「その他」 as a list and replays the intro", async ({ page 
   await page.locator("#editor-host .ProseMirror").click();
   await page.keyboard.type("残る本文");
 
-  await page.getByRole("button", { name: "その他" }).click();
-  const menu = page.locator("dialog[open]");
-  await expect(menu).toHaveClass(/dialog--menu/);
-  // The irreversible action is set apart by more than colour: its own tone
-  // class, an icon, and a divider above the session actions.
-  const remove = menu.getByRole("button", { name: "アカウントを削除" });
-  await expect(remove).toHaveClass(/danger/);
-  await expect(remove.locator("svg")).toHaveCount(1);
-  await expect(menu.locator(".menu-separator")).toHaveCount(1);
-  await menu.getByRole("button", { name: "閉じる" }).click();
+  // What belongs together stands together; nothing irreversible is here.
+  await openMore(page);
+  expect(await tray(page).locator(".tray-group").evaluateAll((groups) =>
+    groups.map((group) => [...group.querySelectorAll(".row-label")].map((label) => label.textContent)))).toEqual([
+    ["いまの1枚を保管して白紙にする", "過去のバックアップ"],
+    ["今すぐロック", "パスキーとアカウント"],
+    ["言語", "使い方", "txt を紹介する"],
+  ]);
+  await closeTray(page);
   await expect(page.locator("dialog[open]")).toHaveCount(0);
 
-  await page.getByRole("button", { name: "その他" }).click();
-  await page.locator("dialog[open]").getByRole("button", { name: "使い方" }).click();
+  // The irreversible action is one step further, last, and set apart by more
+  // than colour: its own tone class, an icon, and a divider above.
+  await openAccount(page);
+  const remove = row(page, "アカウントを削除");
+  await expect(remove).toHaveClass(/danger/);
+  await expect(remove.locator("svg")).toHaveCount(1);
+  await expect(tray(page).locator(".tray-group").last()).toContainText("アカウントを削除");
+  await expect(tray(page).locator(".tray-group")).toHaveCount(2);
+  await closeTray(page);
+
+  await openMore(page);
+  await row(page, "使い方").click();
   const intro = page.locator("#intro");
   await expect(intro).toBeVisible();
   await intro.getByRole("button", { name: "スキップ" }).click();

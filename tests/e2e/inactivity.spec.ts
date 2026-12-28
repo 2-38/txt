@@ -3,6 +3,7 @@ import { expect, test, type Page } from "@playwright/test";
 
 import { installVirtualAuthenticator } from "./helpers/authenticator.ts";
 import { registerViaOnboarding } from "./helpers/onboarding.ts";
+import { openMore, row } from "./helpers/tray.ts";
 
 // 実アカウントを使わず、ローカル Worker にテスト専用アカウントを作る。
 async function openSheet(page: Page): Promise<void> {
@@ -98,8 +99,8 @@ test("spec: オフラインの未同期入力も長時間放置で消えず、�
 test("spec: 今すぐロックは時間経過や再読み込みで自動解除されない", async ({ page }) => {
   await openSheet(page);
   await editAndSync(page, "手動ロックで隠す文章。");
-  await page.locator("#more-button").click();
-  await page.getByRole("button", { name: "今すぐロック" }).click();
+  await openMore(page);
+  await row(page, "今すぐロック").click();
   await expect(page.locator("#app")).toBeHidden();
   await expect(page.getByRole("button", { name: "パスキーで開く" })).toBeVisible();
   await page.clock.fastForward(12 * 60 * 60 * 1000);
