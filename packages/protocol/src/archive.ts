@@ -79,9 +79,20 @@ export function extractPlainText(doc: DocumentModel): string {
   return parts.join("\n");
 }
 
+/** The first line that `counts`, trimmed and cut; "" when there is none. */
+function firstLine(doc: DocumentModel, counts: (line: string) => boolean): string {
+  for (const block of doc.blocks) {
+    if (block.type === "media") continue;
+    for (const line of block.text.split("\n")) {
+      const trimmed = line.trim();
+      if (counts(trimmed)) return Array.from(trimmed).slice(0, MAX_ARCHIVE_PREVIEW_CHARS).join("");
+    }
+  }
+  return "";
+}
+
 /** Builds the encrypted metadata payload for an archive snapshot. */
 export function buildArchiveMeta(doc: DocumentModel, archivedAt: number): ArchiveMeta {
-  let preview = "";
   let charCount = 0;
   let mediaCount = 0;
 
@@ -91,24 +102,35 @@ export function buildArchiveMeta(doc: DocumentModel, archivedAt: number): Archiv
       continue;
     }
     charCount += Array.from(block.text).length;
-    if (preview === "" && block.text.length > 0) {
-      for (const line of block.text.split("\n")) {
-        const trimmed = line.trim();
-        if (trimmed.length > 0) {
-          preview = Array.from(trimmed).slice(0, MAX_ARCHIVE_PREVIEW_CHARS).join("");
-          break;
-        }
-      }
-    }
   }
 
   return {
     schemaVersion: ARCHIVE_META_SCHEMA_VERSION,
     archivedAt,
-    preview,
+    preview: firstLine(doc, (line) => line.length > 0),
     charCount,
     mediaCount,
     label: null,
+  };
+}
+
+/** What a list needs of a sheet (spec §21). */
+export interface SheetContent {
+  /** First line with something to see; "" when there is none. */
+  preview: string;
+  hasMedia: boolean;
+  /** Nothing at all in it, not even a space. */
+  blank: boolean;
+}
+
+/** Zero-width spaces, joiners and the like alone are no name. */
+const VISIBLE = /[^\s\p{Default_Ignorable_Code_Point}]/u;
+
+export function describeDocument(doc: DocumentModel): SheetContent {
+  return {
+    preview: firstLine(doc, (line) => VISIBLE.test(line)),
+    hasMedia: doc.blocks.some((block) => block.type === "media"),
+    blank: isEmptyDocumentModel(doc),
   };
 }
 

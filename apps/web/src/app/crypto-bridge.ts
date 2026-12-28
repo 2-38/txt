@@ -7,8 +7,17 @@
  */
 
 import type { DocumentModel } from "../../../../packages/protocol/src/document.ts";
-import type { ArchiveMeta } from "../../../../packages/protocol/src/archive.ts";
+import type { ArchiveMeta, SheetContent } from "../../../../packages/protocol/src/archive.ts";
 import { trustedScriptUrl } from "./trusted-types.ts";
+
+interface EncryptedDocument {
+  mutationId: string;
+  encryptedRevision: number;
+  formatVersion: number;
+  keyVersion: number;
+  nonce: string;
+  ciphertext: string;
+}
 
 interface Pending {
   resolve: (value: unknown) => void;
@@ -144,20 +153,24 @@ export class CryptoBridge {
     return { nonce: response.nonce, ciphertext: response.ciphertext };
   }
 
-  async decryptDocument(options: {
-    mutationId: string;
-    encryptedRevision: number;
-    formatVersion: number;
-    keyVersion: number;
-    nonce: string;
-    ciphertext: string;
-  }): Promise<DocumentModel> {
+  async decryptDocument(options: EncryptedDocument): Promise<DocumentModel> {
     const response = await this.request<{ document: DocumentModel; droppedMediaIds?: string[] }>({
       type: "decrypt-document",
       ...options,
     });
     this.lastDropped = Array.isArray(response.droppedMediaIds) ? response.droppedMediaIds : [];
     return response.document;
+  }
+
+  /** Opens a sheet inside the worker and brings out only what a list needs of it. */
+  async describeDocument(options: EncryptedDocument): Promise<SheetContent> {
+    const { mutationId, encryptedRevision, formatVersion, keyVersion, nonce, ciphertext } = options;
+    const response = await this.request<{ content: SheetContent }>({
+      type: "decrypt-document",
+      describe: true,
+      mutationId, encryptedRevision, formatVersion, keyVersion, nonce, ciphertext,
+    });
+    return response.content;
   }
 
   /** Media entries the worker had to drop to open the last decrypted document. */

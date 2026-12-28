@@ -3,6 +3,11 @@ import { sha256 } from "./crypto.ts";
 
 export type ShareMode = "read" | "edit";
 export type SheetShare = { id: string; signingKey: CryptoKey };
+/**
+ * The same capability as text, for the Service Worker: iOS Safari silently
+ * drops a message to a worker that carries a CryptoKey.
+ */
+export type SheetShareSecret = { id: string; secret: string };
 
 const ALGORITHM = { name: "ECDSA", namedCurve: "P-256" };
 const SIGN = { name: "ECDSA", hash: "SHA-256" };
@@ -22,16 +27,22 @@ export async function prepareShareURL(origin: string, root: Uint8Array): Promise
   }
 }
 
-export async function openShareURL(hash: string): Promise<{ share: SheetShare; root: Uint8Array }> {
-  const match = /^#share-v1=([a-f0-9-]{36})\.([A-Za-z0-9_-]{43})\.([A-Za-z0-9_-]{100,240})$/.exec(hash);
-  if (!match) throw new Error("invalid share link");
-  const secret = new Uint8Array(fromBase64Url(match[3]!));
+export async function importShare({ id, secret: text }: SheetShareSecret): Promise<SheetShare> {
+  const secret = new Uint8Array(fromBase64Url(text));
   try {
-    const signingKey = await crypto.subtle.importKey("pkcs8", secret, ALGORITHM, false, ["sign"]);
-    return { share: { id: match[1]!, signingKey }, root: fromBase64Url(match[2]!) };
+    return { id, signingKey: await crypto.subtle.importKey("pkcs8", secret, ALGORITHM, false, ["sign"]) };
   } finally {
     secret.fill(0);
   }
+}
+
+export async function openShareURL(hash: string): Promise<{
+  share: SheetShare; secret: SheetShareSecret; root: Uint8Array;
+}> {
+  const match = /^#share-v1=([a-f0-9-]{36})\.([A-Za-z0-9_-]{43})\.([A-Za-z0-9_-]{100,240})$/.exec(hash);
+  if (!match) throw new Error("invalid share link");
+  const secret = { id: match[1]!, secret: match[3]! };
+  return { share: await importShare(secret), secret, root: fromBase64Url(match[2]!) };
 }
 
 export function sharedPath(share: SheetShare, mediaId?: string): string {

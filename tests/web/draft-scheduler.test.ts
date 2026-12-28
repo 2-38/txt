@@ -264,6 +264,20 @@ describe("DraftScheduler", () => {
     expect(written).toEqual(["first", "first, and more"]);
   });
 
+  it("spec: what the server holds is not taken for unstored text while its draft is still being deleted (§6.4)", async () => {
+    const capture = vi.fn(() => async () => { throw new Error("quota"); });
+    const deleted = deferred();
+    const scheduler = new DraftScheduler({ delayMs: 200, capture, clear: () => deleted.promise });
+    scheduler.noteChange();
+    expect(await scheduler.flush()).toBe(false);
+    // The save went through after all; logging out follows at once.
+    void scheduler.clear();
+    const flushed = scheduler.flush();
+    deleted.resolve();
+    expect(await flushed).toBe(true);
+    expect(capture).toHaveBeenCalledTimes(1);
+  });
+
   it("does not store again what the server holds, or what has left the page, after a failed write", async () => {
     const capture = vi.fn(() => async () => { throw new Error("quota"); });
     const scheduler = new DraftScheduler({

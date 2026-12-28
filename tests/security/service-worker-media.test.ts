@@ -62,11 +62,11 @@ function handshake(overrides: Record<string, unknown> = {}, clientId: string | n
     media: { [MEDIA]: info }, ...overrides,
   }, clientId);
 }
-function request(range?: string, options: { method?: string; clientId?: string; mediaId?: string; signal?: AbortSignal } = {}) {
+function request(range?: string, options: { method?: string; clientId?: string; mediaId?: string; signal?: AbortSignal; query?: string } = {}) {
   let response: Promise<Response> | undefined;
   listeners.get("fetch")!({
     clientId: options.clientId ?? CLIENT,
-    request: new Request(`${ORIGIN}/_local/media/${options.mediaId ?? MEDIA}`, {
+    request: new Request(`${ORIGIN}/_local/media/${options.mediaId ?? MEDIA}${options.query ?? ""}`, {
       method: options.method ?? "GET", headers: range === undefined ? {} : { range },
       signal: options.signal,
     }),
@@ -600,6 +600,185 @@ describe("spec: bounded authenticated Service Worker media streams", () => {
     handshake({}, null);
     expect((await request(undefined, { method: "HEAD" })).status).toBe(423);
     expect(fetchCipher).not.toHaveBeenCalled();
+  });
+});
+
+describe("spec: the picture a video shows before it is played", () => {
+  const still = { query: "?still" };
+  const read = async (range: string, chunks: number) => {
+    const reader = (await request(range, still)).body!.getReader();
+    const parts: Uint8Array[] = [];
+    while (parts.length < chunks) parts.push((await reader.read()).value!);
+    return { reader, parts };
+  };
+
+  it("fetches a chunk once, however many ranges of it the browser asks for", async () => {
+    const probe = await read("bytes=0-1", 1);
+    expect([...probe.parts[0]!]).toEqual([chunkValue(0), chunkValue(0)]);
+    const { parts, reader } = await read(`bytes=0-${VIDEO_BYTES - 1}`, 1);
+    expect(parts[0]!.byteLength).toBe(CHUNK);
+    expect(parts[0]!.every((value) => value === chunkValue(0))).toBe(true);
+    await reader.cancel();
+    expect(fetchCipher).toHaveBeenCalledOnce();
+  });
+
+  it("does not run ahead: reading on is paced, within a response and in the next one", async () => {
+    const { reader } = await read("bytes=0-", 1);
+    const next = reader.read();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(fetchCipher).toHaveBeenCalledOnce();
+    expect((await next).value!.every((value) => value === chunkValue(1))).toBe(true);
+    await reader.cancel();
+    const onward = read(`bytes=${2 * CHUNK}-`, 1);
+    // The index at the end of the file is a jump, not reading on.
+    await read(`bytes=${VIDEO_BYTES - 1}-`, 1);
+    expect(fetchCipher).toHaveBeenCalledTimes(3);
+    await (await onward).reader.cancel();
+    expect(fetchCipher).toHaveBeenCalledTimes(4);
+  });
+
+  it("leaves the player's own stream unpaced and keeps nothing of it", async () => {
+    const reader = (await request("bytes=0-")).body!.getReader();
+    const started = performance.now();
+    for (let index = 0; index < 4; index++) await reader.read();
+    expect(performance.now() - started).toBeLessThan(250);
+    await reader.cancel();
+    await (await request("bytes=0-1")).arrayBuffer();
+    expect(fetchCipher).toHaveBeenCalledTimes(5);
+  });
+
+  it("gives up a picture that needs more than a few chunks, until it is asked for anew", async () => {
+    const chunk = async (index: number) => (await (await request(`bytes=${index * CHUNK}-${index * CHUNK}`, still)).arrayBuffer()).byteLength;
+    for (let index = 0; index < 16; index += 2) expect(await chunk(index)).toBe(1);
+    await expect(chunk(16)).rejects.toThrow();
+    expect(fetchCipher).toHaveBeenCalledTimes(8);
+    message({ type: "txt-still-done", mediaId: MEDIA, playing: false });
+    expect(await chunk(16)).toBe(1);
+  });
+
+  it("reads no further once the page has its picture, though Safari keeps the stream open", async () => {
+    const { reader } = await read("bytes=0-", 1);
+    let signal: AbortSignal | undefined;
+    fetchCipher.mockImplementation((_url, init) => {
+      signal = init!.signal!;
+      return new Promise((_resolve, reject) => signal!.addEventListener("abort", () => reject(signal!.reason)));
+    });
+    const next = reader.read();
+    next.catch(() => undefined);
+    await vi.waitFor(() => expect(signal).toBeDefined(), { timeout: 2000 });
+    message({ type: "txt-still-done", mediaId: OTHER_MEDIA, playing: false });
+    expect(signal!.aborted).toBe(false);
+    message({ type: "txt-still-done", mediaId: MEDIA, playing: false });
+    // An error, not an end: iOS Safari asks again for the rest of a stream that ended short.
+    await expect(next).rejects.toThrow();
+    expect(signal!.aborted).toBe(true);
+  });
+
+  it("gives the film that is started the chunk its picture has, or is just fetching", async () => {
+    const arriving = deferred<Response>();
+    fetchCipher.mockImplementationOnce(() => arriving.promise);
+    const picture = read("bytes=0-", 1);
+    picture.catch(() => undefined);
+    await vi.waitFor(() => expect(fetchCipher).toHaveBeenCalledOnce());
+    message({ type: "txt-still-done", mediaId: MEDIA, playing: true });
+    await expect(picture).rejects.toThrow();
+    const film = (await request("bytes=0-")).body!.getReader();
+    const first = film.read();
+    await turn();
+    arriving.resolve(await validCipher(0));
+    expect((await first).value!.every((value) => value === chunkValue(0))).toBe(true);
+    expect(fetchCipher).toHaveBeenCalledOnce();
+    await film.read();
+    expect(fetchCipher).toHaveBeenCalledTimes(2);
+    await film.cancel();
+  });
+
+  it("fetches for the film itself when the picture's chunk fails, or when there is no line", async () => {
+    const failing = deferred<Response>();
+    fetchCipher.mockImplementationOnce(() => failing.promise);
+    const picture = read("bytes=0-", 1);
+    picture.catch(() => undefined);
+    await vi.waitFor(() => expect(fetchCipher).toHaveBeenCalledOnce());
+    const film = request("bytes=0-0").then((response) => response.arrayBuffer());
+    await turn();
+    failing.resolve(new Response(null, { status: 503 }));
+    await expect(picture).rejects.toThrow();
+    expect((await film).byteLength).toBe(1);
+    await (await request("bytes=0-0", still)).arrayBuffer();
+    // A film that could start and not go on would stand still without a word.
+    vi.stubGlobal("navigator", { onLine: false });
+    fetchCipher.mockRejectedValue(new TypeError("offline"));
+    await expect(request("bytes=0-0").then((response) => response.arrayBuffer())).rejects.toThrow();
+  });
+
+  it("takes a line that falls silent for gone", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      fetchCipher.mockImplementation((_url, init) => new Promise((_resolve, reject) =>
+        init!.signal!.addEventListener("abort", () => reject(init!.signal!.reason))));
+      const silent = request("bytes=0-0", still).then((response) => response.arrayBuffer());
+      silent.catch(() => undefined);
+      await vi.advanceTimersByTimeAsync(7000);
+      expect(fetchCipher.mock.calls[0]![1]!.signal!.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1500);
+      await expect(silent).rejects.toThrow();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not fetch a forged chunk again for the next attempt", async () => {
+    const forged = await encryptedChunk(0);
+    forged[0]! ^= 1;
+    fetchCipher.mockImplementation(async () => new Response(forged as BodyInit, { status: 206, headers: cipherHeaders(0) }));
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await expect(request("bytes=0-0", still).then((response) => response.arrayBuffer())).rejects.toThrow();
+    }
+    expect(fetchCipher).toHaveBeenCalledOnce();
+  });
+
+  it("drops the chunks of a file that has left the page", async () => {
+    await (await request("bytes=0-0", still)).arrayBuffer();
+    message({ type: "txt-media-update", sessionGeneration: 1, media: {} });
+    message({ type: "txt-media-update", sessionGeneration: 1, media: { [MEDIA]: info } });
+    await (await request("bytes=0-0", still)).arrayBuffer();
+    expect(fetchCipher).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps few chunks, and none beyond the lock", async () => {
+    for (const index of [0, 1, 2, 3, 4]) await (await request(`bytes=${index * CHUNK}-${index * CHUNK}`, still)).arrayBuffer();
+    await (await request(`bytes=${4 * CHUNK}-${4 * CHUNK}`, still)).arrayBuffer();
+    expect(fetchCipher).toHaveBeenCalledTimes(5);
+    await (await request("bytes=0-0", still)).arrayBuffer();
+    expect(fetchCipher).toHaveBeenCalledTimes(6);
+    message({ type: "txt-lock" });
+    expect((await request("bytes=0-0", still)).status).toBe(423);
+    handshake();
+    await (await request("bytes=0-0", still)).arrayBuffer();
+    expect(fetchCipher).toHaveBeenCalledTimes(7);
+  });
+});
+
+describe("spec: media of a shared sheet", () => {
+  it("signs with the link's key handed over as text, because iOS Safari drops a message carrying a CryptoKey", async () => {
+    const { openShareURL, prepareShareURL, sharedPath, verifyShareRequest } = await import("../../packages/protocol/src/sheet-share.ts");
+    const link = await prepareShareURL(ORIGIN, new NativeUint8Array(32));
+    const { share, secret } = await openShareURL(new URL(link.url).hash);
+    expect(JSON.parse(JSON.stringify(secret))).toEqual(secret);
+    const verified: boolean[] = [];
+    fetchCipher.mockImplementation(async (url, init) => {
+      expect(url).toBe(sharedPath(share, MEDIA));
+      expect(init?.credentials).toBe("omit");
+      verified.push(await verifyShareRequest(new Request(`${ORIGIN}${url as string}`, { headers: init?.headers }),
+        fromBase64Url(link.publicKey).slice().buffer as ArrayBuffer, Date.now()));
+      return validCipher(0);
+    });
+    handshake({ share: secret });
+    expect((await (await request("bytes=0-9")).arrayBuffer()).byteLength).toBe(10);
+    // A page of the previous build, still open while the worker is replaced.
+    handshake({ share });
+    expect((await (await request("bytes=0-9")).arrayBuffer()).byteLength).toBe(10);
+    expect(verified).toEqual([true, true]);
   });
 });
 

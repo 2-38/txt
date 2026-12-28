@@ -14,6 +14,7 @@ import type { Page } from "@playwright/test";
 
 import { installVirtualAuthenticator, listCredentials } from "./helpers/authenticator.ts";
 import { registerViaOnboarding } from "./helpers/onboarding.ts";
+import { closeTray, openAccount, openMore, row, tray, trayTitle } from "./helpers/tray.ts";
 
 const BASE = process.env.TXT_BASE_URL ?? "http://localhost:8799";
 
@@ -137,8 +138,8 @@ test("spec: パスキーの追加は再認証を経て完了する", async ({ pa
       failures.push(`${response.status()} ${new URL(response.url()).pathname}`);
     }
   });
-  await page.locator("#more-button").click();
-  await page.getByRole("button", { name: "パスキーを追加" }).click();
+  await openAccount(page);
+  await row(page, "パスキーを追加").click();
   await expect(page.locator("#toast")).toHaveText(/.+/, { timeout: 30000 });
   expect({ toast: await page.locator("#toast").textContent(), failures }).toEqual({
     toast: "パスキーを追加しました。", failures: [],
@@ -338,7 +339,13 @@ test("spec: 新しい復旧キーの保存を確認しなければ復旧は確�
   await again.close();
 });
 
-test("spec: パスキーとセッションを一覧し、別のセッションを終了できる", async ({ page }) => {
+async function openLogins(page: import("@playwright/test").Page): Promise<void> {
+  await openAccount(page);
+  await row(page, "パスキーとログイン状況").click();
+  await expect(row(page, "このブラウザー")).toBeVisible();
+}
+
+test("spec: パスキーとログイン状況を一覧し、別のブラウザーをログアウトできる", async ({ page }) => {
   await installVirtualAuthenticator(page, { hasPrf: true });
   await page.goto(BASE);
   await registerViaOnboarding(page);
@@ -348,15 +355,11 @@ test("spec: パスキーとセッションを一覧し、別のセッション�
     return ((await response.json()) as { sessions: unknown[] }).sessions.length;
   });
 
-  await page.locator("#more-button").click();
-  await page.getByRole("button", { name: "パスキーとセッション" }).click();
-  const dialog = page.locator("dialog");
-  await expect(dialog).toContainText("パスキー1");
-  await expect(dialog).toContainText("このブラウザー");
-  // One passkey: nothing may be revoked, so no revoke action is offered.
-  await expect(dialog.getByRole("button", { name: /^失効:/ })).toHaveCount(0);
-  await expect(dialog.getByRole("button", { name: /^終了:/ })).toHaveCount(0);
-  await dialog.getByRole("button", { name: "閉じる" }).click();
+  await openLogins(page);
+  await expect(row(page, "パスキー 1")).toContainText("登録");
+  // One passkey, one browser: nothing may be turned off, so nothing offers it.
+  await expect(tray(page).locator(".row button")).toHaveCount(0);
+  await closeTray(page);
 
   // Losing the cookie (another browser, cleared data) and signing in again
   // leaves the earlier session alive on the server: it must be listed and
@@ -367,15 +370,14 @@ test("spec: パスキーとセッションを一覧し、別のセッション�
   await expect(page.locator("#app")).toBeVisible({ timeout: 30000 });
   expect(await sessionCount()).toBe(2);
 
-  await page.locator("#more-button").click();
-  await page.getByRole("button", { name: "パスキーとセッション" }).click();
-  await expect(dialog).toContainText("別のセッション");
-  await dialog.getByRole("button", { name: /^終了: 別のセッション/ }).click();
-  await expect(page.locator("#toast")).toHaveText("セッションを終了しました。", { timeout: 15000 });
+  await openLogins(page);
+  await expect(row(page, "パスキー 1")).toContainText("いま使用中"); // the one that has just opened the sheet
+  await row(page, "別のブラウザー").getByRole("button", { name: "ログアウト" }).click();
+  await expect(page.locator("#toast")).toHaveText("別のブラウザーをログアウトしました。", { timeout: 15000 });
   expect(await sessionCount()).toBe(1);
 });
 
-test("spec: 2本目のパスキーは再認証を経て失効でき、最後の1本は残る", async ({ page }) => {
+test("spec: 2本目のパスキーは再認証を経て無効にでき、最後の1本は残る", async ({ page }) => {
   const first = await installVirtualAuthenticator(page, { hasPrf: true });
   await page.goto(BASE);
   await registerViaOnboarding(page);
@@ -394,8 +396,8 @@ test("spec: 2本目のパスキーは再認証を経て失効でき、最後の1
     await first.client.send("WebAuthn.setAutomaticPresenceSimulation", { authenticatorId: first.authenticatorId, enabled: false });
     await route.continue();
   });
-  await page.locator("#more-button").click();
-  await page.getByRole("button", { name: "パスキーを追加" }).click();
+  await openAccount(page);
+  await row(page, "パスキーを追加").click();
   await expect(page.locator("#toast")).toHaveText("パスキーを追加しました。", { timeout: 30000 });
   await page.unroute("**/api/v1/credentials/options");
   await first.client.send("WebAuthn.setAutomaticPresenceSimulation", { authenticatorId: first.authenticatorId, enabled: true });
@@ -408,19 +410,18 @@ test("spec: 2本目のパスキーは再認証を経て失効でき、最後の1
   });
   expect(await activePasskeys()).toBe(2);
 
-  await page.locator("#more-button").click();
-  await page.getByRole("button", { name: "パスキーとセッション" }).click();
-  const dialog = page.locator("dialog");
-  await expect(dialog.getByRole("button", { name: /^失効:/ })).toHaveCount(2);
-  await dialog.getByRole("button", { name: /^失効: パスキー2/ }).click();
-  await dialog.getByRole("button", { name: "失効する" }).click();
-  await expect(page.locator("#toast")).toHaveText("パスキーを失効しました。", { timeout: 30000 });
+  await openLogins(page);
+  await expect(tray(page).getByRole("button", { name: "無効にする" })).toHaveCount(2);
+  await row(page, "パスキー 2").getByRole("button", { name: "無効にする" }).click();
+  await expect(trayTitle(page)).toHaveText("パスキーを無効にしますか");
+  await tray(page).getByRole("button", { name: "無効にする" }).click();
+  await expect(page.locator("#toast")).toHaveText("パスキーを無効にしました。", { timeout: 30000 });
   expect(await activePasskeys()).toBe(1);
 
-  // With one passkey left the screen offers no revocation at all.
-  await page.locator("#more-button").click();
-  await page.getByRole("button", { name: "パスキーとセッション" }).click();
-  await expect(dialog.getByRole("button", { name: /^失効:/ })).toHaveCount(0);
+  // With one passkey left the list offers no such action at all.
+  await openLogins(page);
+  await expect(row(page, "パスキー 1")).toBeVisible();
+  await expect(tray(page).getByRole("button", { name: "無効にする" })).toHaveCount(0);
 });
 
 /** A silent 20-second PCM WAV: real, seekable audio the browser can load. */
@@ -842,7 +843,7 @@ test("spec: Service Worker再起動後の最初の操作が添付の追加でも
   expect(loaded).toBe(true);
 });
 
-test("spec: 競合の問いは後から要求された別のダイアログに置き換えられず、答えたあと保存が続く", async ({ page }) => {
+test("spec: 競合の問いは開いた一覧の後に出て、入力中のEnterでは答えにならず、後から要求された別の問いにも置き換えられない", async ({ page }) => {
   await installVirtualAuthenticator(page, { hasPrf: true });
   await page.goto(BASE);
   await registerViaOnboarding(page);
@@ -869,38 +870,53 @@ test("spec: 競合の問いは後から要求された別のダイアログに�
   await second.close();
   await page.bringToFront();
 
-  // The passkeys-and-sessions screen is requested, but its lists are slow.
-  let releaseLists!: () => void;
-  const listsReleased = new Promise<void>((resolve) => { releaseLists = resolve; });
-  const holdList = async (route: import("@playwright/test").Route): Promise<void> => {
-    if (route.request().method() === "GET") await listsReleased;
+  // A new recovery key is asked for, and its request is slow.
+  let releaseKey!: () => void;
+  const keyReleased = new Promise<void>((resolve) => { releaseKey = resolve; });
+  await page.route("**/api/v1/recovery", async (route) => {
+    await keyReleased;
     await route.continue();
-  };
-  await page.route("**/api/v1/credentials", holdList);
-  await page.route("**/api/v1/sessions", holdList);
-  await page.locator("#more-button").click();
-  await page.getByRole("button", { name: "パスキーとセッション" }).click();
+  });
+  await openAccount(page);
+  await row(page, "復旧キーを更新").click();
+  await expect(tray(page)).toBeHidden();
 
-  // Meanwhile the user types; the save is refused and the conflict is asked.
+  // The user writes and opens a list; the save is refused meanwhile. The
+  // question does not push the list aside.
   await editor.click();
   await page.keyboard.press("End");
+  const refused = page.waitForResponse((response) => response.url().endsWith("/api/v1/document") && response.status() === 412);
   await page.keyboard.type("X");
-  const dialog = page.locator("dialog");
-  await expect(dialog).toContainText("競合しています", { timeout: 30000 });
-
-  // The lists arrive. The question stays where it is, with its buttons.
-  const listsArrived = Promise.all(["credentials", "sessions"].map((name) =>
-    page.waitForResponse((response) => response.url().endsWith(`/api/v1/${name}`) && response.request().method() === "GET")));
-  releaseLists();
-  await listsArrived;
+  await openMore(page);
+  await refused;
   await page.waitForTimeout(500);
+  const dialog = page.locator("#dialog");
+  await expect(dialog).toBeHidden();
+  await expect(trayTitle(page)).toHaveText("その他");
+
+  // It comes when the list is closed. An Enter meant for the text does not
+  // answer it, at once or later: the title has the focus, no button.
+  await page.keyboard.press("Escape");
+  await expect(dialog).toContainText("競合しています", { timeout: 30000 });
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#dialog-title")).toBeFocused();
+  await page.waitForTimeout(600);
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(300);
   await expect(dialog).toContainText("競合しています");
-  await expect(dialog).not.toContainText("パスキー1");
+  // Both copies as they read, not as they are stored.
+  await expect(dialog.locator("pre")).toHaveText(["A1X", "B:A1"]);
+
+  // The new key arrives. The question stays where it is, with its buttons.
+  releaseKey();
+  await page.waitForTimeout(1000);
+  await expect(dialog).toContainText("競合しています");
+  await expect(dialog).not.toContainText("復旧キー");
   await dialog.getByRole("button", { name: "編集して保存" }).click();
 
-  // Only then does the other screen open; closing it leaves saving intact.
-  await expect(dialog).toContainText("パスキー1", { timeout: 15000 });
-  await dialog.getByRole("button", { name: "閉じる" }).click();
+  // Only then is the key shown; closing it leaves saving intact.
+  await expect(dialog).toContainText("復旧キーを保存してください", { timeout: 15000 });
+  await dialog.getByRole("button", { name: "保存しました" }).click();
   await page.unroute("**/api/v1/document");
   await waitForSync(page);
   await page.reload();
@@ -913,18 +929,16 @@ test("spec: 「その他」を素早く2回押しても、メニューは1度だ
   await page.goto(BASE);
   await registerViaOnboarding(page);
   await expect(page.locator("#app")).toBeVisible({ timeout: 30000 });
-  // Two activations before the menu has had time to open (it first reads the
-  // device-keep state): the requests are answered one at a time, so a second
-  // one would bring the menu back after it was closed.
+  // Two activations in one moment: requests are answered one at a time, so a
+  // second one would bring the menu back after it was closed.
   await page.locator("#more-button").evaluate((button: HTMLButtonElement) => { button.click(); button.click(); });
-  const dialog = page.locator("dialog");
-  await expect(dialog).toContainText("今すぐロック");
-  await page.locator("#dialog-close").click();
+  await expect(row(page, "今すぐロック")).toBeVisible();
+  await closeTray(page);
   await page.waitForTimeout(800);
-  expect(await dialog.evaluate((node: HTMLDialogElement) => node.open)).toBe(false);
+  await expect(page.locator("dialog[open]")).toHaveCount(0);
 });
 
-test("spec: 一覧の取得中に「パスキーとセッション」をもう一度選んでも、画面は1度だけ開く", async ({ page }) => {
+test("spec: 一覧の取得中に閉じて「パスキーとログイン状況」をもう一度選んでも、画面は1度だけ開く", async ({ page }) => {
   await installVirtualAuthenticator(page, { hasPrf: true });
   await page.goto(BASE);
   await registerViaOnboarding(page);
@@ -939,22 +953,20 @@ test("spec: 一覧の取得中に「パスキーとセッション」をもう�
   await page.route("**/api/v1/credentials", holdList);
   await page.route("**/api/v1/sessions", holdList);
 
-  // Nothing is on screen while the lists load, so the action can be chosen
-  // again. Dialogs are shown one after another: a second request would bring
-  // the same screen back after it was closed.
+  // Closed while its lists load, and chosen again. The first answer must not
+  // draw over the second screen, nor open the one that was closed.
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    await page.locator("#more-button").click();
-    await page.getByRole("button", { name: "パスキーとセッション" }).click();
+    await openAccount(page);
+    await row(page, "パスキーとログイン状況").click();
+    await expect(trayTitle(page)).toHaveText("パスキーとログイン状況");
+    if (attempt === 0) await closeTray(page);
   }
-  const dialog = page.locator("dialog");
-  const listsArrived = Promise.all(["credentials", "sessions"].map((name) =>
-    page.waitForResponse((response) => response.url().endsWith(`/api/v1/${name}`) && response.request().method() === "GET")));
   releaseLists();
-  await listsArrived;
-  await expect(dialog).toContainText("パスキー1", { timeout: 15000 });
-  await dialog.getByRole("button", { name: "閉じる" }).click();
+  await expect(row(page, "パスキー 1")).toBeVisible({ timeout: 15000 });
+  await expect(tray(page).locator(".row")).toHaveCount(2);
+  await closeTray(page);
   await page.waitForTimeout(1000);
-  expect(await dialog.evaluate((node: HTMLDialogElement) => node.open)).toBe(false);
+  await expect(page.locator("dialog[open]")).toHaveCount(0);
 });
 
 test("Home at focus keeps the browser's caret and Shift+Home still extends a selection", async ({ page }) => {

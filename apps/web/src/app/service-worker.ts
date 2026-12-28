@@ -8,10 +8,11 @@
  * requests to `/_local/` are 404/no-store (enforced by the Worker).
  *
  * The page hands over only the per-file keys of the media in the open
- * document — never the VaultKey. Keys and decrypted Response bodies live only
- * in memory. Nothing is persisted
- * to Cache Storage or the HTTP cache. Each unlocked editing surface has its
- * own session bound via MessageChannel + a real clientId handshake.
+ * document and, on a shared page, the link's signing key — never the VaultKey
+ * or a sheet's root key. Keys and decrypted Response bodies live only in
+ * memory. Nothing is persisted to Cache Storage or the HTTP cache. Each
+ * unlocked editing surface has its own session bound via MessageChannel + a
+ * real clientId handshake.
  */
 
 /// <reference lib="webworker" />
@@ -41,17 +42,26 @@ interface MediaInfo {
   fileKey: string;
 }
 
-import { sharedPath, signedShareHeaders } from "../../../../packages/protocol/src/sheet-share.ts";
-import type { SheetShare } from "../../../../packages/protocol/src/sheet-share.ts";
+import { importShare, sharedPath, signedShareHeaders } from "../../../../packages/protocol/src/sheet-share.ts";
+import type { SheetShare, SheetShareSecret } from "../../../../packages/protocol/src/sheet-share.ts";
 
 interface SessionKeys {
   accountId: string;
   documentId: string;
-  share?: SheetShare;
+  share?: Promise<SheetShare>;
   media: Map<string, MediaInfo>;
   generation: number;
   ownerClientId: string;
   lifetime: AbortController;
+  /** Chunks fetched for pictures, decrypted or still arriving, oldest first. */
+  stillChunks: Map<string, StillChunk>;
+  /** The picture being taken of a video: its open streams, and how many chunks they had fetched. */
+  stills: Map<string, { end: AbortController; fetched: number }>;
+}
+
+interface StillChunk {
+  bytes: Promise<Uint8Array>;
+  load: AbortController;
 }
 
 interface Handshake {
@@ -59,7 +69,8 @@ interface Handshake {
   sessionGeneration: number;
   accountId: string;
   documentId: string;
-  share?: SheetShare;
+  /** A page still running the previous build sends the key itself. */
+  share?: SheetShareSecret | SheetShare;
   media: Record<string, MediaInfo>;
 }
 
@@ -103,12 +114,17 @@ self.addEventListener("message", (event) => {
     const nextSession: SessionKeys = {
       accountId: handshake.accountId,
       documentId: handshake.documentId,
-      share: handshake.share,
+      share: handshake.share && ("secret" in handshake.share
+        ? importShare(handshake.share) : Promise.resolve(handshake.share)),
       media: new Map(Object.entries(handshake.media)),
       generation: handshake.sessionGeneration,
       ownerClientId: clientId,
       lifetime: new AbortController(),
+      stillChunks: new Map(),
+      stills: new Map(),
     };
+    // A key that cannot be imported fails the media requests that need it.
+    nextSession.share?.catch(() => undefined);
     // Generations are page-local. Replace only this client's session, revoking
     // its old streams even if the generation number is reused.
     clearSession(clientId);
@@ -121,6 +137,15 @@ self.addEventListener("message", (event) => {
     return;
   }
   const session = sessions.get(clientId);
+  if (data?.type === "txt-still-done") {
+    // The page has its picture, or needs the line for a film: read no further.
+    const mediaId = String(data.mediaId);
+    session?.stills.get(mediaId)?.end.abort();
+    session?.stills.delete(mediaId);
+    // The film that is starting waits for the very chunk its picture had asked for.
+    if (!data.playing) for (const [id, { load }] of session?.stillChunks ?? []) if (mediaOf(id) === mediaId) load.abort();
+    return;
+  }
   if (data?.type === "txt-media-update") {
     if (!session) {
       // Restarted since the handshake (see NEED_HANDSHAKE). The reply on the
@@ -134,11 +159,63 @@ self.addEventListener("message", (event) => {
     if (session.ownerClientId !== clientId) return;
     if (data.sessionGeneration !== undefined && data.sessionGeneration !== session.generation) return;
     session.media = new Map(Object.entries((data.media ?? {}) as Record<string, MediaInfo>));
+    for (const id of session.stillChunks.keys()) if (!session.media.has(mediaOf(id))) dropStillChunk(session, id);
     event.ports[0]?.postMessage({ type: "txt-ready", sessionGeneration: session.generation });
   }
 });
 
 const VIRTUAL_PREFIX = "/_local/media/";
+
+/**
+ * `?still` marks the requests for the picture of a video (spec §11.6). iOS
+ * Safari asks for the same first bytes several times and then reads on to the
+ * end of the file, faster than it notices that it has enough. So these
+ * requests share a few decrypted chunks, reading on from one chunk to the next
+ * goes at a walking pace, and a picture that needs more than STILL_LIMIT
+ * chunks is given up. A line that is silent for STILL_IDLE_MS counts as gone.
+ * The player's own requests know none of this; they only use a chunk that is
+ * already here, and not without a line: a film that can start but not go on
+ * would stand still with nothing to say why.
+ */
+const STILL_CHUNKS = 4;
+const STILL_PACE_MS = 500;
+const STILL_LIMIT = 8;
+const STILL_IDLE_MS = 8000;
+
+const mediaOf = (chunkId: string): string => chunkId.slice(0, chunkId.lastIndexOf("/"));
+
+function dropStillChunk(owner: SessionKeys, chunkId: string): void {
+  owner.stillChunks.get(chunkId)?.load.abort();
+  owner.stillChunks.delete(chunkId);
+}
+
+/** Fetches one chunk for a picture. It has its own lifetime, because a film being started may share it. */
+function fetchStillChunk(owner: SessionKeys, info: MediaInfo, mediaId: string, index: number): Promise<Uint8Array> {
+  const still = owner.stills.get(mediaId)!;
+  if (++still.fetched > STILL_LIMIT) throw new Error("picture out of reach");
+  const chunkId = `${mediaId}/${index}`;
+  const load = new AbortController();
+  const stop = (): void => load.abort();
+  owner.lifetime.signal.addEventListener("abort", stop, { once: true });
+  let idle: ReturnType<typeof setTimeout> | undefined;
+  const alive = (): void => {
+    clearTimeout(idle);
+    if (load.signal.aborted) throw new Error("media session ended");
+    idle = setTimeout(stop, STILL_IDLE_MS);
+  };
+  const bytes = fetchChunk(owner, info, mediaId, index, load.signal, alive).finally(() => {
+    clearTimeout(idle);
+    owner.lifetime.signal.removeEventListener("abort", stop);
+  });
+  owner.stillChunks.set(chunkId, { bytes, load });
+  bytes.catch((error: unknown) => {
+    // A chunk that arrived and is not genuine stays refused; the next attempt must not fetch it again.
+    const forged = error instanceof DOMException && error.name === "OperationError";
+    if (!forged && owner.stillChunks.get(chunkId)?.bytes === bytes) owner.stillChunks.delete(chunkId);
+  });
+  if (owner.stillChunks.size > STILL_CHUNKS) dropStillChunk(owner, owner.stillChunks.keys().next().value!);
+  return bytes;
+}
 
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
@@ -213,7 +290,7 @@ async function handleMediaRequest(event: FetchEvent): Promise<Response> {
     // HEAD is metadata-only: do not fetch ciphertext or even construct a
     // decryption stream. GET headers likewise do not wait for upstream I/O.
     const body = event.request.method === "HEAD" ? null
-      : streamPlainSlice(owner, event.clientId, event.request.signal, { ...info }, mediaId, start, end);
+      : streamPlainSlice(owner, event.clientId, event.request.signal, { ...info }, mediaId, start, end, url.search === "?still");
     return new Response(body, { status: isRange ? 206 : 200, headers });
   } catch {
     return noStore(new Response("invalid media", { status: 500 }));
@@ -229,15 +306,16 @@ function streamPlainSlice(
   mediaId: string,
   start: number,
   end: number,
+  still: boolean,
 ): ReadableStream<Uint8Array> {
   const generation = owner.generation;
-  const fileKey = fromBase64Url(info.fileKey);
-  const noncePrefix = fromBase64Url(info.noncePrefix);
   const lastChunk = Math.floor(end / CHUNK_PLAIN_BYTES);
   let index = Math.floor(start / CHUNK_PLAIN_BYTES);
   let active = true;
   let output: ReadableStreamDefaultController<Uint8Array>;
   const transfer = new AbortController();
+  if (still && !owner.stills.has(mediaId)) owner.stills.set(mediaId, { end: new AbortController(), fetched: 0 });
+  const revoked = [owner.lifetime.signal, requestSignal, ...still ? [owner.stills.get(mediaId)!.end.signal] : []];
   const assertActive = (): void => {
     if (!active || sessions.get(clientId) !== owner || owner.generation !== generation ||
       owner.ownerClientId !== clientId || owner.lifetime.signal.aborted || transfer.signal.aborted) {
@@ -245,8 +323,7 @@ function streamPlainSlice(
     }
   };
   const detach = (): void => {
-    owner.lifetime.signal.removeEventListener("abort", invalidate);
-    requestSignal.removeEventListener("abort", invalidate);
+    for (const signal of revoked) signal.removeEventListener("abort", invalidate);
   };
   const fail = (error: unknown): void => {
     if (!active) return;
@@ -255,35 +332,37 @@ function streamPlainSlice(
     output.error(error);
     transfer.abort();
   };
+  // Also for a picture's stream that is no longer needed: one that merely ended short, iOS Safari asks for again.
   const invalidate = (): void => fail(new Error("media session ended"));
 
   return new ReadableStream<Uint8Array>({
     start(controller) {
       output = controller;
-      owner.lifetime.signal.addEventListener("abort", invalidate, { once: true });
-      requestSignal.addEventListener("abort", invalidate, { once: true });
-      if (owner.lifetime.signal.aborted || requestSignal.aborted) invalidate();
+      for (const signal of revoked) signal.addEventListener("abort", invalidate, { once: true });
+      if (revoked.some((signal) => signal.aborted)) invalidate();
     },
     async pull(controller) {
       try {
         assertActive();
         const plainStart = index * CHUNK_PLAIN_BYTES;
         const chunkPlainBytes = Math.min(CHUNK_PLAIN_BYTES, info.plainBytes - plainStart);
-        const ciphertext = await readCipherChunk(info, mediaId, index, transfer.signal, assertActive, owner.share);
+        const kept = (at: number) => owner.stillChunks.get(`${mediaId}/${at}`)?.bytes;
+        if (still && !kept(index) && kept(index - 1)) {
+          await new Promise((resolve) => setTimeout(resolve, STILL_PACE_MS));
+          assertActive();
+        }
+        const shared = still
+          ? await (kept(index) ?? fetchStillChunk(owner, info, mediaId, index))
+          : navigator.onLine === false ? undefined : await kept(index)?.catch(() => undefined);
         assertActive();
-        // Capture the owning session, never another client's keys, for the AAD.
-        const aad = mediaChunkAad(
-          info.cryptoFormat, owner.accountId, owner.documentId, mediaId,
-          index, info.plainBytes, chunkPlainBytes,
-        );
-        const plaintext = await aesGcmDecrypt(fileKey, mediaChunkNonce(noncePrefix, index), ciphertext, aad);
-        // Fetch/body/WebCrypto are all asynchronous revocation boundaries.
-        // No part of a chunk is released until its entire GCM tag verifies.
+        const plaintext = shared ?? await fetchChunk(owner, info, mediaId, index, transfer.signal, assertActive);
         assertActive();
-        controller.enqueue(plaintext.subarray(
+        const part = plaintext.subarray(
           Math.max(start - plainStart, 0),
           Math.min(end - plainStart + 1, chunkPlainBytes),
-        ));
+        );
+        // A consumer may take over the buffer it is given; a kept chunk stays ours.
+        controller.enqueue(shared ? part.slice() : part);
         index++;
         if (index > lastChunk) {
           active = false;
@@ -303,6 +382,25 @@ function streamPlainSlice(
     // Default streams prefetch one chunk even with no reader. Zero means
     // every encrypted-chunk fetch needs actual downstream demand.
   }, { highWaterMark: 0 });
+}
+
+/** One chunk, fetched and verified. No part of it is released before its entire GCM tag verifies. */
+async function fetchChunk(
+  owner: SessionKeys,
+  info: MediaInfo,
+  mediaId: string,
+  index: number,
+  signal: AbortSignal,
+  assertActive: () => void,
+): Promise<Uint8Array> {
+  const ciphertext = await readCipherChunk(info, mediaId, index, signal, assertActive, await owner.share);
+  assertActive();
+  // Capture the owning session, never another client's keys, for the AAD.
+  const aad = mediaChunkAad(
+    info.cryptoFormat, owner.accountId, owner.documentId, mediaId,
+    index, info.plainBytes, Math.min(CHUNK_PLAIN_BYTES, info.plainBytes - index * CHUNK_PLAIN_BYTES),
+  );
+  return aesGcmDecrypt(fromBase64Url(info.fileKey), mediaChunkNonce(fromBase64Url(info.noncePrefix), index), ciphertext, aad);
 }
 
 /** Reject whole-object responses before reading; bound actual bytes as well. */

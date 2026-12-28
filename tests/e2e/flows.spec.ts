@@ -11,6 +11,7 @@ import { expect, test } from "@playwright/test";
 
 import { installVirtualAuthenticator, listCredentials } from "./helpers/authenticator.ts";
 import { registerViaOnboarding } from "./helpers/onboarding.ts";
+import { openAccount, row, tray, trayTitle } from "./helpers/tray.ts";
 
 const BASE = process.env.TXT_BASE_URL ?? "http://localhost:8799";
 
@@ -156,11 +157,10 @@ test("keeps the vault on this device so a return visit needs no passkey", async 
   await reopened.close();
 
   // Explicit lock drops the kept copy: the next visit asks for the passkey.
-  await page.locator("#more-button").click();
-  await expect(page.getByText("この端末ではパスキーなしで開けます", { exact: false })).toBeVisible({
-    timeout: 15000,
-  });
-  await page.getByRole("button", { name: "今すぐロック" }).click();
+  await openAccount(page);
+  await expect(row(page, "次はパスキーで開く")).toContainText("までパスキーなしで開けます。");
+  await tray(page).getByRole("button", { name: "戻る" }).click();
+  await row(page, "今すぐロック").click();
   await expect(page.getByRole("button", { name: "パスキーで開く" })).toBeVisible({ timeout: 20000 });
 
   const afterLock = await page.evaluate(async () => {
@@ -646,10 +646,10 @@ test("deletes the account and clears local state", async ({ page }) => {
   await page.keyboard.type("削除される内容。");
   await page.waitForTimeout(1500);
 
-  await page.locator("#more-button").click();
-  await page.getByRole("button", { name: "アカウントを削除" }).click();
-  await expect(page.getByText("アカウントを削除しますか")).toBeVisible();
-  await page.getByRole("button", { name: "削除する" }).click();
+  await openAccount(page);
+  await row(page, "アカウントを削除").click();
+  await expect(trayTitle(page)).toHaveText("アカウントを削除しますか");
+  await tray(page).getByRole("button", { name: "削除する" }).click();
 
   // Wait for step-up, deletion, and the app's reload before navigating again.
   // A fixed delay can cancel the ceremony on a slower local Worker.

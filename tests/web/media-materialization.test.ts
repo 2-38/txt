@@ -56,7 +56,7 @@ function harness(players: Player[] = []) {
     serviceWorkerBridge: { ready: true, updateMedia: (media: Record<string, typeof info>) => {
       updates.push({ ...media });
       return holdMetadata && media.uploaded ? metadataAck.promise : Promise.resolve(true);
-    } }, mediaReady: Promise.resolve(true), HTMLMediaElement: Player,
+    } }, mediaReady: Promise.resolve(true), HTMLMediaElement: Player, videoStills: { retry: vi.fn() },
     AbortController, DOMException, crypto: { randomUUID: () => "placeholder" },
     window: { setTimeout: (handler: () => void, ms: number) => setTimeout(handler, ms) }, Promise, Error,
     t: (text: string) => text, errorText: (error: Error) => error.message,

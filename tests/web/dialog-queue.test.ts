@@ -1,8 +1,9 @@
 /**
- * The app has one <dialog> element, and questions arrive from flows that do
- * not know about each other: the sync engine asks about a conflict whenever a
- * save is refused, while the user may be halfway into another screen that
- * shows its dialog after an await (the passkey list, a rotated recovery key).
+ * The app has one <dialog> for questions and one for its lists (the tray), and
+ * they take turns. Requests arrive from flows that do not know about each
+ * other: the sync engine asks about a conflict whenever a save is refused,
+ * while the user may have a list open, or be halfway into another screen that
+ * shows its dialog after an await (a rotated recovery key).
  *
  * A question must never be replaced by a later one. A replaced question can no
  * longer be answered — and the sync engine, waiting for the answer to a
@@ -11,7 +12,8 @@
  * ones that were waiting for their turn.
  *
  * The real functions are cut out of main.ts and run against a stand-in for the
- * dialog element whose `close` event fires asynchronously, as in a browser.
+ * dialog element whose `close` event fires asynchronously, as in a browser,
+ * and one for the tray that keeps the page it was given (tray-pages.ts).
  * They are evaluated in this realm (`new Function`), not in a `vm` context: an
  * `await` across realms takes extra microtask turns, and the order in which
  * "the menu was answered", "the lock ran" and "the next dialog opens" happen
@@ -21,9 +23,11 @@
 import { readFileSync } from "node:fs";
 import { transformSync } from "esbuild";
 import ts from "typescript5";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { SerialQueue } from "../../apps/web/src/app/serial-queue.ts";
+import * as trayPages from "../../apps/web/src/app/tray-pages.ts";
+import type { TrayPage, TrayRow } from "../../apps/web/src/app/tray.ts";
 
 const source = ts.createSourceFile(
   "main.ts",
@@ -32,8 +36,9 @@ const source = ts.createSourceFile(
 );
 const NAMES = [
   "dialogToken", "dialogQueue", "releaseOpenDialog", "lastDialogAnswerAt", "showDialog", "openDialog", "abandonDialogs",
-  "clearDialogContent", "textParagraph", "askConflict", "preparing", "prepareOnce", "manageSecurity",
-  "rotationsAnnounced", "showMoreMenu", "confirmRecoveryKey",
+  "clearDialogContent", "textParagraph", "askConflict", "preparing", "prepareOnce", "caretBefore", "openTray",
+  "leaveTray", "tellFailure", "changeInTray", "manageSecurity", "rotationsAnnounced", "prefetchedArchives", "showMoreMenu",
+  "moreMenuPage", "lockNow", "showAccount", "rotateRecovery", "endSession", "deleteAccount", "confirmRecoveryKey",
 ];
 /** In the app the moment in which a freshly opened dialog ignores input is longer; the tests need not wait that long. */
 const GUARD_MS = 60;
@@ -48,7 +53,7 @@ const declarations = NAMES
   })
   .join("\n");
 const code = transformSync(
-  `${declarations}\n return { showDialog, abandonDialogs, askConflict, prepareOnce, manageSecurity, showMoreMenu };`,
+  `${declarations}\n return { showDialog, abandonDialogs, askConflict, prepareOnce, showMoreMenu };`,
   { loader: "ts", target: "es2022" },
 ).code;
 
@@ -62,7 +67,7 @@ class FakeElement {
   dataset: Record<string, string> = {};
   style: Record<string, string> = {};
   onclick: (() => void) | null = null;
-  classList = { toggle: (): void => undefined };
+  classList = { add: (): void => undefined, toggle: (): void => undefined };
   private readonly listeners = new Map<string, Set<() => void>>();
   replaceChildren(...nodes: FakeElement[]): void { this.children = nodes; }
   append(...nodes: FakeElement[]): void { this.children.push(...nodes); }
@@ -83,6 +88,53 @@ class FakeElement {
   }
 }
 
+interface TrayRequest {
+  page: TrayPage;
+  make?: () => Promise<TrayPage>;
+  restoreFocus(): void;
+}
+
+/** What the real tray promises to main.ts, without a picture (its own tests run in a browser). */
+class FakeTray {
+  page: TrayPage | null = null;
+  private request: TrayRequest | null = null;
+  private finish: (() => void) | null = null;
+  get pageId(): string | null { return this.page?.id ?? null; }
+  open(request: TrayRequest): Promise<void> {
+    return new Promise((resolve) => {
+      this.request = request;
+      this.finish = resolve;
+      this.page = request.page;
+    });
+  }
+  show(page: TrayPage): void { if (this.request) this.page = page; }
+  async load(frame: TrayPage, make: () => Promise<TrayPage>): Promise<void> {
+    this.show(frame);
+    const page = await make();
+    if (this.page === frame) this.show(page);
+  }
+  get isOpen(): boolean { return this.request !== null; }
+  patch(): void { /* words of a row; nothing here waits for them */ }
+  say(): void { /* as above */ }
+  close(leaving = false): void {
+    const { request, finish } = this;
+    this.request = this.page = this.finish = null;
+    if (!leaving) request?.restoreFocus();
+    finish?.();
+  }
+  cut(): void { this.close(true); }
+  tap(label: string): void {
+    const row = this.page?.list?.find((item): item is TrayRow => typeof item === "object" && "label" in item && item.label === label);
+    if (!row?.run) throw new Error(`no row ${label} in "${this.page?.title}"`);
+    row.run();
+  }
+  press(label: string): void {
+    const button = this.page?.buttons?.find((item) => item.label === label);
+    if (!button) throw new Error(`no button ${label} in "${this.page?.title}"`);
+    button.run();
+  }
+}
+
 class FakeDialog extends FakeElement {
   open = false;
   returnValue = "";
@@ -98,6 +150,7 @@ interface DialogRequest {
   title: string;
   body: string;
   actions: Array<{ label: string; value: string }>;
+  unasked?: boolean;
   survivesLock?: boolean;
 }
 interface Dialogs {
@@ -105,22 +158,20 @@ interface Dialogs {
   abandonDialogs(): void;
   askConflict(details: { local: unknown; remote: unknown }): Promise<"keep-local" | "use-remote">;
   prepareOnce<T>(action: string, work: () => Promise<T>): Promise<{ value: T } | null>;
-  manageSecurity(): Promise<void>;
-  showMoreMenu(): Promise<void>;
+  showMoreMenu(): void;
 }
 
-/** The parts of the app the passkeys-and-sessions screen touches. */
+/** The parts of the app that 「…」 and its steps touch. */
 function appStubs() {
   let releaseLists!: () => void;
   const lists = new Promise<void>((resolve) => { releaseLists = resolve; });
-  let releaseKept!: () => void;
-  let keptHeld: Promise<void> | null = null;
   let releaseRotation!: (key: string) => void;
   const log: string[] = [];
   const unlocked = { credentialId: "c1", accountId: "a", keyVersion: 1, vaultKey: new Uint8Array(32) };
   const state = {
     unlocked: unlocked as typeof unlocked | null,
     sessionGeneration: 1,
+    sheetId: undefined,
     bridge: null as { lock(): void } | null,
     attaching: new Map(),
     document: { schemaVersion: 1, blocks: [{ id: "00000000-0000-4000-8000-000000000001", type: "text", text: "" }], media: {} },
@@ -137,10 +188,7 @@ function appStubs() {
   };
   return {
     state, api, releaseLists, log, toasts: [] as string[],
-    /** The device-keep read the menu makes before it opens; held when asked to. */
-    holdKept(): void { keptHeld = new Promise<void>((resolve) => { releaseKept = resolve; }); },
-    releaseKept: (): void => releaseKept(),
-    loadKeptVaultKey: async () => { if (keptHeld) await keptHeld; return null; },
+    loadKeptVaultKey: async () => null,
     rotateRecoveryKey: () => new Promise<string>((resolve) => { log.push("rotation sent"); releaseRotation = resolve; }),
     releaseRotation: (key: string): void => releaseRotation(key),
     clearAccountDrafts: async () => { log.push("drafts cleared"); },
@@ -151,36 +199,57 @@ function appStubs() {
 
 function harness(Queue: typeof SerialQueue = SerialQueue) {
   const app = appStubs();
+  const tray = new FakeTray();
   const elements = {
     dialog: new FakeDialog(),
     dialogTitle: new FakeElement(),
     dialogBody: new FakeElement(),
     dialogActions: new FakeElement(),
-    dialogClose: new FakeElement(),
+    moreButton: new FakeElement(),
   };
   const fakeDocument = { createElement: () => new FakeElement() };
-  const dialogs = new Function(
-    "elements", "SerialQueue", "document", "window", "buttonClass", "menuItem", "t", "serializeDocument",
-    "pruneUnreferencedMedia", "isEmptyDocumentModel", "extractPlainText", "archiveAndResetFlow", "openArchivesOverlay",
-    "cachedArchiveCount",
-    "DIALOG_INPUT_GUARD_MS", "performance", "state", "api", "toast", "localeTag", "errorText", "performStepUp",
-    "loadKeptVaultKey", "rotateRecoveryKey", "clearAccountDrafts", "forgetKeptVaultKey", "serviceWorkerBridge",
-    "mediaReady", "setToolButton", "downloadText", "RECOVERY_HELP", "navigator", "lockVaultForget",
-    code,
-  )(
-    elements, Queue, fakeDocument,
-    {
+  const scope = {
+    ...trayPages,
+    elements, tray, performance,
+    keyboard: { leaves: () => undefined },
+    SerialQueue: Queue,
+    document: fakeDocument,
+    window: {
       document: fakeDocument,
       setTimeout: (handler: () => void, ms: number) => setTimeout(handler, ms),
       location: { reload: app.reload },
     },
-    () => "button", () => new FakeElement(), (text: string) => text, (value: unknown) => JSON.stringify(value),
-    (doc: unknown) => doc, () => true, (doc: { text?: string }) => doc.text ?? "", async () => undefined, async () => undefined,
-    null,
-    GUARD_MS, performance, app.state, app.api, (message: string) => { app.toasts.push(message); }, () => "ja-JP", (error: Error) => error.message, async () => undefined,
-    app.loadKeptVaultKey, app.rotateRecoveryKey, app.clearAccountDrafts, app.forgetKeptVaultKey, null,
-    Promise.resolve(true), () => undefined, () => undefined, "help", {}, () => lock(),
-  ) as Dialogs;
+    navigator: {},
+    DIALOG_INPUT_GUARD_MS: GUARD_MS,
+    RECOVERY_HELP: "help",
+    state: app.state,
+    api: app.api,
+    toast: (message: string) => { app.toasts.push(message); },
+    t: (text: string) => text,
+    getLocale: () => "ja",
+    localeTag: () => "ja-JP",
+    errorText: (error: Error) => error.message,
+    pause: (ms: number) => new Promise((resolve) => setTimeout(resolve, ms)),
+    SEND_MS: 4_000,
+    buttonClass: () => "button",
+    setToolButton: () => undefined,
+    downloadText: () => undefined,
+    extractPlainText: ({ text }: { text: string }) => text,
+    archiveBlocked: () => undefined,
+    cachedArchiveCount: null,
+    sheetNames: { entry: () => undefined, refresh: async () => undefined },
+    forgetSheetNames: () => undefined,
+    manageSheetShare: () => undefined, // named by the menu, not opened here
+    performStepUp: async () => undefined,
+    loadKeptVaultKey: app.loadKeptVaultKey,
+    rotateRecoveryKey: app.rotateRecoveryKey,
+    clearAccountDrafts: app.clearAccountDrafts,
+    forgetKeptVaultKey: app.forgetKeptVaultKey,
+    serviceWorkerBridge: null,
+    mediaReady: Promise.resolve(true),
+    lockVault: () => lock(),
+  };
+  const dialogs = new Function(...Object.keys(scope), code)(...Object.values(scope)) as Dialogs;
   /** What lockVault does that matters here. */
   const lock = (): void => {
     app.state.unlocked = null;
@@ -190,6 +259,7 @@ function harness(Queue: typeof SerialQueue = SerialQueue) {
   return {
     ...dialogs,
     elements,
+    tray,
     app,
     lock,
     shown: (): string => (elements.dialog.open ? elements.dialogTitle.textContent : ""),
@@ -204,9 +274,8 @@ function harness(Queue: typeof SerialQueue = SerialQueue) {
 const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 5));
 /** Long enough for a dialog that opened right after an answer to take input. */
 const guard = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, GUARD_MS + 30));
-const conflict = { title: "競合しています", body: "この端末の内容…", actions: [{ label: "編集して保存", value: "keep-local" }, { label: "サーバーの内容を使う", value: "use-remote" }] };
-const security = { title: "パスキーとセッション", body: "…", actions: [{ label: "閉じる", value: "close" }] };
-const menu = { title: "その他", body: "…", actions: [{ label: "今すぐロック", value: "lock-now" }, { label: "閉じる", value: "close" }] };
+const conflict = { title: "競合しています", body: "この端末の内容…", unasked: true, actions: [{ label: "編集して保存", value: "keep-local" }, { label: "サーバーの内容を使う", value: "use-remote" }] };
+const offer = { title: "手元の1枚を取り込みますか", body: "…", actions: [{ label: "取り込む", value: "import" }, { label: "やめる", value: "close" }] };
 const gate = { title: "以前より古い内容です", body: "…", actions: [{ label: "もう一度試す", value: "retry" }] };
 
 describe("the shared dialog", () => {
@@ -217,20 +286,21 @@ describe("the shared dialog", () => {
     await settle();
     expect(h.shown()).toBe("競合しています");
 
-    // The security screen finishes loading its lists and asks for the dialog.
-    void h.showDialog(security).then((value) => answers.push(`security:${value}`));
+    // Another flow gets to its question after an await and asks for the dialog.
+    void h.showDialog(offer).then((value) => answers.push(`offer:${value}`));
     await settle();
     expect(h.shown()).toBe("競合しています"); // the question is still there, with its buttons
+    await guard();
     h.press("keep-local");
     await settle();
     expect(answers).toEqual(["conflict:keep-local"]);
 
     // Only now does the second dialog open.
-    expect(h.shown()).toBe("パスキーとセッション");
+    expect(h.shown()).toBe("手元の1枚を取り込みますか");
     await guard();
     h.press("close");
     await settle();
-    expect(answers).toEqual(["conflict:keep-local", "security:close"]);
+    expect(answers).toEqual(["conflict:keep-local", "offer:close"]);
     expect(h.elements.dialog.open).toBe(false);
   });
 
@@ -253,7 +323,7 @@ describe("the shared dialog", () => {
     const h = harness();
     const answers: string[] = [];
     void h.showDialog(conflict).then((value) => answers.push(`conflict:${value}`));
-    void h.showDialog(security).then((value) => answers.push(`security:${value}`));
+    void h.showDialog(offer).then((value) => answers.push(`offer:${value}`));
     await settle();
     expect(h.shown()).toBe("競合しています");
 
@@ -263,7 +333,6 @@ describe("the shared dialog", () => {
     expect(h.elements.dialogBody.children).toEqual([]);
     // The abandoned question's handlers went with it: they held its content.
     expect(h.elements.dialog.listenerCount("close")).toBe(0);
-    expect(h.elements.dialogClose.onclick).toBeNull();
 
     void h.showDialog(gate).then((value) => answers.push(`gate:${value}`));
     await settle();
@@ -279,18 +348,14 @@ describe("the shared dialog", () => {
   it("spec: locking from the menu discards the question that was waiting behind the menu", async () => {
     const h = harness();
     const answers: string[] = [];
-    // The menu flow of main.ts: the lock runs in the continuation of the answer.
-    const menuFlow = async (): Promise<void> => {
-      const decision = await h.showDialog(menu);
-      if (decision === "lock-now") h.abandonDialogs();
-    };
-    void menuFlow();
+    h.showMoreMenu();
     // A save is refused while the menu is open: the conflict waits its turn.
     void h.showDialog(conflict).then((value) => answers.push(`conflict:${value}`));
     await settle();
-    expect(h.shown()).toBe("その他");
+    expect(h.tray.pageId).toBe("more");
+    expect(h.shown()).toBe("");
 
-    h.press("lock-now");
+    h.tray.tap("今すぐロック");
     await settle();
     // Locked: no dialog of the session opens over the gate, least of all one
     // that shows the document.
@@ -306,20 +371,50 @@ describe("the shared dialog", () => {
     expect(answers).toEqual(["gate:retry"]);
   });
 
+  it("spec: a lock asks first when the text could be neither sent nor stored (§6.4)", async () => {
+    const h = harness();
+    h.app.state.sync.saveBeforeSwitch = async () => { h.app.log.push("not sent"); return false; };
+    h.app.state.sync.persistDraftNow = async () => false;
+    const lockFromMenu = async (answer: string) => {
+      h.showMoreMenu();
+      await settle();
+      h.tray.tap("今すぐロック");
+      await guard();
+      expect(h.shown()).toBe("まだ保存できていない文があります");
+      h.press(answer);
+      await settle();
+    };
+    await lockFromMenu("stay");
+    expect(h.app.state.unlocked).not.toBeNull();
+    // The device has forgotten the key all the same.
+    expect(h.app.log).toEqual(["key forgotten", "not sent"]);
+    await lockFromMenu("lock");
+    expect(h.app.state.unlocked).toBeNull();
+  });
+
+  it("spec: a lock that finds the text sent at the second try asks nothing", async () => {
+    const h = harness();
+    let sent = false;
+    h.app.state.sync.saveBeforeSwitch = async () => { sent = true; return true; };
+    h.app.state.sync.persistDraftNow = async () => sent;
+    h.showMoreMenu();
+    await settle();
+    h.tray.tap("今すぐロック");
+    await guard();
+    expect(h.shown()).toBe("");
+    expect(h.app.state.unlocked).toBeNull();
+  });
+
   it("spec: a rotated recovery key that was waiting behind the menu is still shown after the lock", async () => {
     const h = harness();
     const answers: string[] = [];
-    const menuFlow = async (): Promise<void> => {
-      const decision = await h.showDialog(menu);
-      if (decision === "lock-now") h.abandonDialogs();
-    };
-    void menuFlow();
-    void h.showDialog(security).then((value) => answers.push(`security:${value}`));
+    h.showMoreMenu();
+    void h.showDialog(offer).then((value) => answers.push(`offer:${value}`));
     // The rotation finished while the menu was open: the old key is gone.
     void h.showDialog({ title: "復旧キーを保存してください", body: "NEW-KEY", actions: [{ label: "保存しました", value: "confirm" }], survivesLock: true })
       .then((value) => answers.push(`recovery:${value}`));
     await settle();
-    h.press("lock-now");
+    h.tray.tap("今すぐロック");
     await guard();
     expect(h.shown()).toBe("復旧キーを保存してください");
     h.press("confirm");
@@ -352,8 +447,8 @@ describe("the shared dialog", () => {
     // its place in the same instant, whose buttons discard one copy or the other.
     const h = harness();
     let decision = "";
-    void h.showDialog(menu);
-    void h.showDialog(conflict).then((value) => { decision = value; });
+    void h.showDialog(offer);
+    void h.showDialog({ ...conflict, unasked: false }).then((value) => { decision = value; });
     await settle();
     h.press("close");
     await settle();
@@ -376,51 +471,83 @@ describe("the shared dialog", () => {
     expect(decision).toBe("use-remote");
   });
 
-  it("spec: a dialog that opens on its own, with nothing answered just before, takes input at once", async () => {
+  it("spec: a question that opens on its own takes no input for a moment, one the user asked for does at once", async () => {
     const h = harness();
     let decision = "";
-    void h.showDialog(conflict).then((value) => { decision = value; });
+    void h.showDialog(offer).then((value) => { decision = value; });
+    h.press("import");
+    await settle();
+    expect(decision).toBe("import");
+    await guard();
+
+    // Someone is writing: the Enter that ends the line must not overwrite the other device's text.
+    void h.askConflict({ local: { text: "mine" }, remote: { text: "theirs" } }).then((value) => { decision = value; });
+    h.press("keep-local");
+    await settle();
+    expect.soft(decision).toBe("import");
+    expect(h.shown()).toBe("競合しています");
+    // The title has the focus, no button; Tab reaches them.
+    expect.soft(h.elements.dialogTitle.focusCalls).toBe(2);
+    expect.soft(h.elements.dialogActions.children.map((button) => button.focusCalls)).toEqual([0, 0]);
+    await guard();
     h.press("keep-local");
     await settle();
     expect(decision).toBe("keep-local");
   });
 
-  it("spec: the passkey list of a session that was locked while it loaded does not open over the gate", async () => {
+  it("spec: a question waits until the open list is closed, whatever step that has reached", async () => {
     const h = harness();
-    void h.manageSecurity();
-    await settle();
-    // Locked while the lists are on their way.
-    h.app.state.unlocked = null;
-    h.app.state.sessionGeneration += 1;
-    h.abandonDialogs();
-    h.app.releaseLists();
-    await settle();
+    h.showMoreMenu();
+    void h.showDialog(conflict);
+    h.tray.tap("パスキーとアカウント");
+    await guard();
+    expect(h.tray.pageId).toBe("account");
     expect(h.shown()).toBe("");
-    expect(h.elements.dialogBody.children).toEqual([]);
+    h.tray.close();
+    await settle();
+    expect(h.shown()).toBe("競合しています");
+    h.press("use-remote"); // the tap that closed the list, a second time
+    await settle();
+    expect(h.shown()).toBe("競合しています");
   });
 
-  it("spec: the menu of a session that was locked while it was opening does not open over the gate", async () => {
+  it("spec: the passkey list of a session that was locked while it loaded shows nothing over the gate", async () => {
     const h = harness();
-    h.app.holdKept();
-    void h.showMoreMenu();
+    h.showMoreMenu();
+    h.tray.tap("パスキーとアカウント");
+    h.tray.tap("パスキーとログイン状況");
     await settle();
+    expect(h.tray.pageId).toBe("logins");
+    expect(h.tray.page?.list).toBeUndefined(); // the lists are on their way
     h.lock();
-    h.app.releaseKept();
+    h.app.releaseLists();
     await settle();
+    expect(h.tray.page).toBeNull();
     expect(h.shown()).toBe("");
+  });
+
+  it("spec: the passkey list opens for the session that asked for it", async () => {
+    const h = harness();
+    h.showMoreMenu();
+    h.tray.tap("パスキーとアカウント");
+    h.tray.tap("パスキーとログイン状況");
+    h.app.releaseLists();
+    await settle();
+    expect(h.tray.page?.list?.map((item) => typeof item === "object" && "label" in item ? item.label : item)).toEqual([
+      { lead: "パスキー" }, "パスキー 1", "-", { lead: "ログイン中" }, "このブラウザー",
+    ]);
   });
 
   it("spec: ending the session waits for a recovery key that is still being rotated, and for it to be confirmed", async () => {
     const h = harness();
-    void h.showMoreMenu();
-    await settle();
-    h.press("rotate-recovery"); // the request is on its way; nothing is on screen
+    h.showMoreMenu();
+    h.tray.tap("パスキーとアカウント");
+    h.tray.tap("復旧キーを更新"); // the request is on its way; nothing is on screen
     await guard();
     expect(h.app.log).toEqual(["rotation sent"]);
-    void h.showMoreMenu(); // the user opens the menu again…
-    await guard();
-    expect(h.shown()).toBe("その他");
-    h.press("end-session"); // …and ends the session before the answer arrives
+    h.showMoreMenu(); // the user opens the menu again…
+    h.tray.tap("パスキーとアカウント");
+    h.tray.tap("ログアウト"); // …and ends the session before the answer arrives
     await guard();
     // The server may already have replaced the old key: the session is
     // not ended and nothing is reloaded until the new one has been shown and answered.
@@ -436,9 +563,9 @@ describe("the shared dialog", () => {
 
   it("spec: ending the session with nothing pending is not held up", async () => {
     const h = harness();
-    void h.showMoreMenu();
-    await settle();
-    h.press("end-session");
+    h.showMoreMenu();
+    h.tray.tap("パスキーとアカウント");
+    h.tray.tap("ログアウト");
     await settle();
     // First of all the page stops opening by itself, however long the rest takes.
     // Then the text is sent while the session still works, and what could not be
@@ -450,9 +577,9 @@ describe("the shared dialog", () => {
     const h = harness();
     h.app.state.sync.saveBeforeSwitch = async () => false;
     h.app.state.sync.persistDraftNow = async () => false;
-    void h.showMoreMenu();
-    await settle();
-    h.press("end-session");
+    h.showMoreMenu();
+    h.tray.tap("パスキーとアカウント");
+    h.tray.tap("ログアウト");
     await settle();
     // The only copy is on this screen. The device has already forgotten the key.
     expect(h.app.log).toEqual(["key forgotten"]);
@@ -467,25 +594,14 @@ describe("the shared dialog", () => {
       sheets: async () => { throw new Error("offline"); },
       deleteAccount: async () => { deleted.push("account"); },
     });
-    void h.showMoreMenu();
-    await settle();
-    h.press("delete-account");
-    await guard();
-    h.press("confirm");
+    h.showMoreMenu();
+    h.tray.tap("パスキーとアカウント");
+    vi.stubGlobal("document", { createElement: () => new FakeElement() }); // the question is made of real paragraphs
+    try { h.tray.tap("アカウントを削除"); } finally { vi.unstubAllGlobals(); }
+    h.tray.press("削除する");
     await settle();
     expect(deleted).toEqual([]);
     expect(h.app.toasts).toEqual(["offline"]);
-  });
-
-  it("spec: the passkey list opens for the session that asked for it", async () => {
-    const h = harness();
-    void h.manageSecurity();
-    h.app.releaseLists();
-    await settle();
-    expect(h.shown()).toBe("パスキーとセッション");
-    h.press("close");
-    await settle();
-    expect(h.elements.dialog.open).toBe(false);
   });
 
   it("spec: an action asked for again while it is still preparing its dialog is ignored", async () => {

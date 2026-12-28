@@ -6,6 +6,7 @@ import { expect, test } from "@playwright/test";
 
 import { installVirtualAuthenticator } from "./helpers/authenticator.ts";
 import { registerViaOnboarding } from "./helpers/onboarding.ts";
+import { closeTray, openMore, row, tray, trayTitle } from "./helpers/tray.ts";
 
 const BASE = process.env.TXT_BASE_URL ?? "http://localhost:8799";
 
@@ -67,12 +68,12 @@ test("archives and resets to blank, views read-only backup, copies text, preserv
   await expect(page.locator("#app")).toBeVisible({ timeout: 30000 });
 
   // 1. Empty sheet: "いまの1枚を保管して白紙にする" is disabled with clear reason.
-  await page.locator("#more-button").click();
-  const archiveBtnDisabled = page.getByRole("button", { name: /いまの1枚を保管して白紙にする/ });
+  await openMore(page);
+  const archiveBtnDisabled = row(page, "いまの1枚を保管して白紙にする");
   await expect(archiveBtnDisabled).toBeVisible();
   await expect(archiveBtnDisabled).toBeDisabled();
   await expect(archiveBtnDisabled).toContainText("空のシートは保管できません");
-  await page.locator("#dialog-close").click();
+  await closeTray(page);
 
   // 2. Write text and attach an image + audio (SW Range stream), then wait for sync.
   const editor = page.locator("#editor-host .ProseMirror");
@@ -97,15 +98,13 @@ test("archives and resets to blank, views read-only backup, copies text, preserv
   });
 
   // 4. Archive & reset from Tab A.
-  await page.locator("#more-button").click();
-  const archiveBtn = page.getByRole("button", { name: /いまの1枚を保管して白紙にする/ });
+  await openMore(page);
+  const archiveBtn = row(page, "いまの1枚を保管して白紙にする");
   await expect(archiveBtn).toBeEnabled();
   await archiveBtn.click();
 
-  await expect(page.getByText("いまの1枚を保管して白紙にしますか")).toBeVisible();
-  // Wait out the 400ms dialog input guard before confirming.
-  await page.waitForTimeout(450);
-  await page.getByRole("button", { name: "保管して白紙にする" }).click();
+  await expect(trayTitle(page)).toHaveText("いまの1枚を保管して白紙にしますか");
+  await tray(page).getByRole("button", { name: "保管して白紙にする" }).click();
 
   // Tab A is now blank and Undo must NOT restore archived text.
   await expect(page.locator("#empty-hint")).toBeVisible({ timeout: 20000 });
@@ -126,9 +125,9 @@ test("archives and resets to blank, views read-only backup, copies text, preserv
   await expect(page.locator("#app")).toBeVisible({ timeout: 30000 });
   await expect(page.locator("#empty-hint")).toBeVisible({ timeout: 20000 });
 
-  await page.locator("#more-button").click();
-  await expect(page.getByRole("button", { name: "過去のバックアップ（1件）" })).toBeVisible();
-  await page.getByRole("button", { name: "過去のバックアップ（1件）" }).click();
+  await openMore(page);
+  await expect(row(page, "過去のバックアップ")).toContainText("1件");
+  await row(page, "過去のバックアップ").click();
 
   // List view displays preview, char/media count, and storage usage.
   await expect(page.locator("#archives")).toBeVisible();
@@ -139,7 +138,8 @@ test("archives and resets to blank, views read-only backup, copies text, preserv
 
   // 6. Open detail view (read-only), verify non-editable, image & SW Range audio decrypted, and copy all works.
   await firstRow.click();
-  await expect(page.locator("#archives-title")).toHaveText("過去のバックアップ（読み取り専用）");
+  await expect(page.locator("#archives-title")).toHaveText(/\d+年\d+月\d+日|\d+\/\d+/);
+  await expect(page.locator("#archives-subtitle")).toHaveText("過去のバックアップ · 読み取り専用");
   const readonlySurface = page.locator(".archives-detail-surface .ProseMirror");
   await expect(readonlySurface).toContainText("最初のバックアップ本文", { timeout: 20000 });
   await expect(readonlySurface).toContainText("二行目のメモ");
@@ -192,10 +192,9 @@ test("archives and resets to blank, views read-only backup, copies text, preserv
   expect(clipboardText).toContain("[音声: tone.wav]");
 
   // 7. Delete the archive from detail view -> confirm -> empty state shown.
-  await page.getByRole("button", { name: "削除" }).click();
-  await expect(page.getByText("このバックアップを削除しますか")).toBeVisible();
-  await page.waitForTimeout(450);
-  await page.getByRole("button", { name: "削除する" }).click();
+  await page.locator("#archives").getByRole("button", { name: "削除" }).click();
+  await expect(trayTitle(page)).toHaveText("このバックアップを削除しますか");
+  await tray(page).getByRole("button", { name: "削除する" }).click();
 
   await expect(page.getByText("過去のバックアップはまだありません。")).toBeVisible({ timeout: 20000 });
   await page.locator("#archives-close").click();
@@ -243,10 +242,9 @@ test("protects unsaved edits on another tab with 412 archive-reset conflict dial
   await tabB.waitForTimeout(450);
 
   // Tab A archives and resets to blank (epoch 1 -> epoch 2).
-  await page.locator("#more-button").click();
-  await page.getByRole("button", { name: /いまの1枚を保管して白紙にする/ }).click();
-  await page.waitForTimeout(450);
-  await page.getByRole("button", { name: "保管して白紙にする" }).click();
+  await openMore(page);
+  await row(page, "いまの1枚を保管して白紙にする").click();
+  await tray(page).getByRole("button", { name: "保管して白紙にする" }).click();
   await expect(page.locator("#empty-hint")).toBeVisible({ timeout: 20000 });
 
   // Re-enable Tab B's network and trigger a save -> 412 detects sync_epoch increase!

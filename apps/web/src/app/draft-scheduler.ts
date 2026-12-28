@@ -74,6 +74,7 @@ export class DraftScheduler {
   clear(): Promise<void> {
     this.cancelTimer();
     this.dirty = false;
+    this.failed = false; // also while the draft is still being deleted
     this.pending = this.clearDraft;
     return this.drain();
   }

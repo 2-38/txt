@@ -66,6 +66,11 @@ export class SerialQueue {
     this.next();
   }
 
+  /** A later request waits for the one that is running. */
+  get isWaiting(): boolean {
+    return this.waiting.length > 0;
+  }
+
   /** Resolves once nothing is running or waiting (at once, if so already). */
   whenIdle(): Promise<void> {
     if (!this.busy && this.waiting.length === 0) return Promise.resolve();

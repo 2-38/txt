@@ -25,6 +25,7 @@ import {
   secondaryLabel,
   skip,
 } from "./onboarding-state.ts";
+import { setPhrases } from "./phrases.ts";
 import type { IntroMode, IntroSlideId, IntroState } from "./onboarding-state.ts";
 
 /** `create`: start registration. `cancel`: back to the gate. `closed`: replay ended. */
@@ -67,8 +68,9 @@ export function runIntro(mode: IntroMode, options: { behind: HTMLElement[] }): P
       dot.className = "title-dot";
       dot.setAttribute("aria-hidden", "true");
       dot.textContent = ".";
-      title.replaceChildren(slide.title, dot);
-      body.textContent = slide.body;
+      setPhrases(title, slide.title);
+      title.append(dot);
+      setPhrases(body, slide.body);
       art.replaceChildren(buildArt(slide.id, () => generation === artGeneration));
       dots.replaceChildren(
         ...INTRO_SLIDES.map((_, index) => {
