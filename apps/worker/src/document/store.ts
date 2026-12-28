@@ -274,7 +274,8 @@ export async function applyDocumentUpdate(
               ciphertext = ?8, last_payload_hash32 = ?9, updated_at = ?10
         WHERE id = ?1 AND revision = ?2 AND mutation_id = ?3
           AND (?14 IS NULL OR EXISTS (
-            SELECT 1 FROM sheet_shares WHERE sheet_id = ?1 AND id = ?14 AND mode = 'edit'
+            SELECT 1 FROM sheet_shares s JOIN accounts a ON a.id = ?13
+             WHERE s.sheet_id = ?1 AND s.id = ?14 AND s.mode = 'edit' AND a.status = 'active'
           ))
           AND (?11 = 0 OR (SELECT COUNT(*) FROM json_each(?12) j
                              JOIN media m ON m.id = j.value

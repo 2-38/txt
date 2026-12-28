@@ -258,12 +258,7 @@ function showApp(): void {
   const guest = state.guest;
   elements.attachButton.hidden = !!guest;
   elements.moreButton.hidden = !!guest;
-  elements.sheetHome.hidden = state.sheetId === undefined && !guest;
-  const homeLabel = guest
-    ? guest.mode === "read" ? t("閲覧専用 · 閉じる") : t("共同編集 · 閉じる")
-    : t("追加シート · メイン");
-  elements.sheetHome.textContent = homeLabel;
-  elements.sheetHome.setAttribute("aria-label", guest ? homeLabel : t("追加シートを編集中。メインに戻る"));
+  updateSheetControl();
   elements.editorHost.setAttribute("aria-readonly", String(guest?.mode === "read"));
   elements.editorHost.setAttribute("aria-label", state.sheetId === undefined ? t("テキスト") : t("追加シート"));
   updateEmptyHint();
@@ -1173,6 +1168,7 @@ async function startSession(
         // must not revive a block whose media is no longer in the document
         // (spec §9.7).
         state.editor?.applyRemoteDocument(remote);
+        if (state.sheetId !== undefined) updateSheetControl();
         updateEmptyHint();
         if (info?.archivedReset) {
           toast(t("別端末で保管して白紙に戻されました。"));
@@ -1188,6 +1184,7 @@ async function startSession(
         if (generation !== state.sessionGeneration) return;
         setSyncState(nextState, detail);
         if (nextState === "saved") {
+          if (state.sheetId !== undefined) updateSheetControl();
           for (const img of elements.editorHost.querySelectorAll<HTMLImageElement>("img[data-sw-media]")) {
             const mediaId = img.dataset.swMedia!;
             const info = mediaInfo(mediaId);
@@ -1457,6 +1454,8 @@ function releaseSession(): void {
   state.bridge = null;
   state.unlocked = null;
   state.guest = undefined;
+  state.sheetId = undefined;
+  updateSheetControl();
   state.pendingImport = null;
   // Nothing typed or shown while unlocked stays in the DOM behind the gate.
   abandonDialogs();
@@ -2295,6 +2294,27 @@ async function prepareOnce<T>(action: string, work: () => Promise<T>): Promise<{
     return { value: await work() };
   } finally {
     preparing.delete(action);
+  }
+}
+
+function updateSheetControl(): void {
+  const { sheetHome } = elements;
+  const { guest, sheetId, editor } = state;
+  sheetHome.hidden = sheetId === undefined && !guest;
+  if (guest) {
+    const label = guest.mode === "read" ? t("閲覧専用 · 閉じる") : t("共同編集 · 閉じる");
+    sheetHome.textContent = label;
+    sheetHome.setAttribute("aria-label", label);
+  } else if (sheetId !== undefined && editor) {
+    const heading = sheetHeading(editor.toDocumentModel(state.document.media));
+    const name = document.createElement("span");
+    name.className = "sheet-home-name";
+    name.textContent = heading;
+    sheetHome.replaceChildren(t("‹ メイン"), name);
+    sheetHome.setAttribute("aria-label", t("{sheet}を編集中。メインに戻る", { sheet: heading }));
+  } else {
+    sheetHome.replaceChildren();
+    sheetHome.removeAttribute("aria-label");
   }
 }
 

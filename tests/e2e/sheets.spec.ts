@@ -36,10 +36,28 @@ async function selectSheet(page: Page, heading: string) {
 }
 
 async function attach(page: Page, name: string) {
+  await editor(page).press("Control+End");
   await page.locator("#file-input").setInputFiles({ name, mimeType: "image/png", buffer: PNG });
   const image = page.getByRole("img", { name });
   await expect(image).toBeVisible();
   await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1);
+}
+
+function sampleWav(): Buffer {
+  const wav = Buffer.alloc(44 + 160);
+  wav.write("RIFF", 0);
+  wav.writeUInt32LE(wav.length - 8, 4);
+  wav.write("WAVEfmt ", 8);
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(8000, 24);
+  wav.writeUInt32LE(16000, 28);
+  wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34);
+  wav.write("data", 36);
+  wav.writeUInt32LE(160, 40);
+  return wav;
 }
 
 async function capture(page: Page, file: string) {
@@ -74,7 +92,7 @@ test("main and two independent editable sheets still have their own media and ba
 
   await openSheets(page);
   await expect(page.getByRole("button", { name: "散歩の持ち物", exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: /週末の買い物/ })).toContainText("編集中");
+  await expect(page.getByRole("dialog").getByRole("button", { name: /週末の買い物/ })).toContainText("編集中");
   await expect(page.getByRole("button", { name: "白紙のシートを追加" })).toBeEnabled();
   await capture(page, "mobile-sheet-list");
   await page.locator("#dialog-close").click();
@@ -154,6 +172,9 @@ test("CLI text imports through the owner, and separate share sessions respect vi
   await page.getByRole("button", { name: "取り込む", exact: true }).click();
   await expect(editor(page)).toContainText("遠足の持ち物");
   await attach(page, "trip-map.png");
+  await page.locator("#file-input").setInputFiles({ name: "sample.wav", mimeType: "audio/wav", buffer: sampleWav() });
+  await expect(page.locator("#editor-host audio")).toBeVisible();
+  await expect(page.locator("#sync-status")).toHaveText("同期済み");
 
   const readUrl = await publish(page, "閲覧用");
   const editUrl = await publish(page, "共同編集用");
@@ -166,6 +187,14 @@ test("CLI text imports through the owner, and separate share sessions respect vi
     await expect(editor(view)).toContainText("遠足の持ち物");
     await expect.poll(() => view.getByRole("img", { name: "trip-map.png" }).evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1);
     await expect(view.locator("#more-button")).toBeHidden();
+    const audio = view.locator("#editor-host audio");
+    await expect(audio).toBeVisible();
+    await expect.poll(() => audio.evaluate(async (node: HTMLAudioElement) => {
+      const url = node.getAttribute("src");
+      if (!url) return 0;
+      const response = await fetch(url, { headers: { range: "bytes=0-43" } });
+      return response.status === 206 ? (await response.arrayBuffer()).byteLength : 0;
+    })).toBe(44);
     const { share: readShare } = await openShareURL(new URL(readUrl).hash);
     const path = sharedPath(readShare);
     const body = "{}";
