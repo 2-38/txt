@@ -126,7 +126,7 @@ function appStubs() {
     document: { schemaVersion: 1, blocks: [{ id: "00000000-0000-4000-8000-000000000001", type: "text", text: "" }], media: {} },
     sync: {
       saveBeforeSwitch: async () => { log.push("saved"); return true; },
-      persistDraftNow: async () => { log.push("draft kept"); },
+      persistDraftNow: async () => { log.push("draft kept"); return true; },
     },
   };
   const api = {
@@ -444,6 +444,37 @@ describe("the shared dialog", () => {
     // Then the text is sent while the session still works, and what could not be
     // sent stays (§6.4).
     expect(h.app.log).toEqual(["key forgotten", "saved", "draft kept", "api.endSession", "key forgotten", "reload"]);
+  });
+
+  it("spec: a session whose text could be neither sent nor stored is not ended (§6.4)", async () => {
+    const h = harness();
+    h.app.state.sync.saveBeforeSwitch = async () => false;
+    h.app.state.sync.persistDraftNow = async () => false;
+    void h.showMoreMenu();
+    await settle();
+    h.press("end-session");
+    await settle();
+    // The only copy is on this screen. The device has already forgotten the key.
+    expect(h.app.log).toEqual(["key forgotten"]);
+    expect(h.app.state.unlocked).not.toBeNull();
+    expect(h.app.toasts).toEqual(["操作を完了できませんでした。"]);
+  });
+
+  it("spec: an account is not deleted while the sheets whose marks must go are unknown (§10.4)", async () => {
+    const h = harness();
+    const deleted: string[] = [];
+    Object.assign(h.app.api, {
+      sheets: async () => { throw new Error("offline"); },
+      deleteAccount: async () => { deleted.push("account"); },
+    });
+    void h.showMoreMenu();
+    await settle();
+    h.press("delete-account");
+    await guard();
+    h.press("confirm");
+    await settle();
+    expect(deleted).toEqual([]);
+    expect(h.app.toasts).toEqual(["offline"]);
   });
 
   it("spec: the passkey list opens for the session that asked for it", async () => {

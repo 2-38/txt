@@ -243,6 +243,27 @@ describe("DraftScheduler", () => {
     expect(written).toEqual(["only here, and more"]);
   });
 
+  it("spec: a flush does not claim the text is stored when more was typed while it was being written (§6.4)", async () => {
+    let content = "first";
+    const gate = deferred();
+    const written: string[] = [];
+    const scheduler = new DraftScheduler({
+      delayMs: 200,
+      capture: () => { const snapshot = content; return async () => { await gate.promise; written.push(snapshot); }; },
+      clear: async () => undefined,
+    });
+    scheduler.noteChange();
+    const flushed = scheduler.flush();
+    await Promise.resolve();
+    content = "first, and more";
+    scheduler.noteChange();
+    gate.resolve();
+    expect(await flushed).toBe(false);
+    expect(written).toEqual(["first"]);
+    expect(await scheduler.flush()).toBe(true);
+    expect(written).toEqual(["first", "first, and more"]);
+  });
+
   it("does not store again what the server holds, or what has left the page, after a failed write", async () => {
     const capture = vi.fn(() => async () => { throw new Error("quota"); });
     const scheduler = new DraftScheduler({

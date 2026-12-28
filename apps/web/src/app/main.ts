@@ -2799,7 +2799,12 @@ async function showMoreMenu(): Promise<void> {
         new Promise((resolve) => window.setTimeout(resolve, 4000)),
       ]);
       await dialogQueue.whenIdle();
-      await state.sync?.persistDraftNow();
+      if (!(await state.sync?.persistDraftNow() ?? true)) {
+        // Neither sent nor stored: the only copy is on this screen, and it
+        // stays there. The device has forgotten the key all the same.
+        toast(t("操作を完了できませんでした。"));
+        break;
+      }
       await api.endSession().catch(() => undefined);
       await forgetKeptVaultKey(accountId).catch(() => undefined); // kept again in the meantime
       state.sessionGeneration += 1;
@@ -2826,7 +2831,9 @@ async function showMoreMenu(): Promise<void> {
           // re-authentication within 5 minutes (spec §5.4). Perform it here so
           // the user is not left with a 403 they cannot resolve.
           await performStepUp();
-          const { sheets } = await api.sheets().catch(() => ({ sheets: [] }));
+          // Every sheet's mark has to go with the account (spec §10.4): without
+          // the list nothing is deleted yet.
+          const { sheets } = await api.sheets();
           await api.deleteAccount(crypto.randomUUID());
           await clearAccountDrafts(state.unlocked.accountId);
           await forgetAllKeptVaultKeys().catch(() => undefined);

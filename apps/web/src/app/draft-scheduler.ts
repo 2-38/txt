@@ -56,7 +56,8 @@ export class DraftScheduler {
 
   /**
    * Persists outstanding changes now (page hidden, lock, shutdown), and once
-   * more what could not be written before. False: the device did not take it.
+   * more what could not be written before. False: the device does not hold all
+   * of the text.
    */
   async flush(): Promise<boolean> {
     this.cancelTimer();
@@ -65,7 +66,8 @@ export class DraftScheduler {
       this.pending = this.capture();
     }
     await this.drain();
-    return !this.failed;
+    // What was typed while the snapshot was being written is not in it.
+    return !this.failed && !this.dirty;
   }
 
   /** The server holds the content: drop the draft and any unwritten snapshot. */
