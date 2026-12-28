@@ -32,6 +32,8 @@ function harness(sheets: FakeSheet[]) {
   let mostRunning = 0;
   let readersOpen = 0;
   let mostReaders = 0;
+  let describing = 0;
+  let readersHeld = false;
   const guard = async (what: string): Promise<void> => {
     requests.push(what);
     running += 1;
@@ -61,12 +63,17 @@ function harness(sheets: FakeSheet[]) {
     openReader: () => {
       readersOpen += 1;
       mostReaders = Math.max(mostReaders, readersOpen);
+      let end!: (reason: Error) => void;
+      const ended = new Promise<never>((_resolve, reject) => { end = reject; });
+      ended.catch(() => undefined);
       return {
         describe: async (data): Promise<SheetContent> => {
+          describing += 1;
+          if (readersHeld) await ended; // a worker that is ended gives no answer, only an error
           if (data.ciphertext === "broken") throw new Error("decrypt failed");
           return { preview: data.ciphertext.trim().split("\n")[0]!, hasMedia: false, blank: data.ciphertext === "" };
         },
-        close: () => { readersOpen -= 1; },
+        close: () => { readersOpen -= 1; end(new Error("locked")); },
       };
     },
     onChange: (id) => { changes.push(id); },
@@ -82,6 +89,9 @@ function harness(sheets: FakeSheet[]) {
     },
     mostRunning: () => mostRunning,
     readers: () => ({ open: readersOpen, most: mostReaders }),
+    /** From here on a reader answers only by being closed. */
+    holdReaders: (): void => { readersHeld = true; },
+    describing: () => describing,
   };
 }
 
@@ -330,6 +340,36 @@ describe("using a blank sheet again", () => {
     expect(await full({ hasRecovery: true })).toBe("shared");
     expect(await full({ hidden: true })).toBe("hidden");
     expect(await full({ text: "書いた" })).toBeUndefined();
+  });
+
+  it.each([
+    ["the open sheet", (names: SheetNames) => names.isUnused("b")],
+    ["a sheet to use again", (names: SheetNames) => names.findBlank()],
+  ])("spec: a lock closes at once also the reader that looks whether %s is blank, and the question ends", async (_case, ask) => {
+    const h = harness([{ id: "b", text: "" }]);
+    h.names.open(vault());
+    await h.names.refresh();
+    h.holdReaders();
+    const read = h.describing();
+    const answer = ask(h.names);
+    await vi.waitFor(() => expect(h.describing()).toBe(read + 1));
+    expect(h.readers().open).toBe(1);
+    h.names.wipe();
+    expect(h.readers().open).toBe(0);
+    expect(await answer).toBeUndefined();
+    expect(h.readers().open).toBe(0);
+  });
+
+  it("spec: a lock ends the wait for names that would have named a blank sheet", async () => {
+    const h = harness(Array.from({ length: 8 }, (_, index) => ({ id: `s${index}`, text: "本" })));
+    h.names.open(vault());
+    const release = h.holdRequests("read:");
+    const answer = h.names.findBlank();
+    await vi.waitFor(() => expect(h.requests).toContain("read:s0"));
+    h.names.wipe();
+    // The line may stay silent for long; nobody waits for it any more.
+    expect(await Promise.race([answer, new Promise((resolve) => setTimeout(resolve, 200, "still waiting"))])).toBeUndefined();
+    release();
   });
 
   it("the sheet that is open is not offered", async () => {

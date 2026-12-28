@@ -20,6 +20,8 @@ export interface VideoStill {
  */
 const LOOK_AT = [0.1, 1, 3];
 const TIMEOUT_MS = 20_000;
+/** So long the Service Worker may take to say what it has read. */
+const ANSWER_MS = 1_000;
 /** A file that was read and gave no picture is asked once more, not for ever. */
 const MAX_BLANKS = 2;
 /** Films of many hours carry a larger index; a picture is not worth that much data. */
@@ -58,12 +60,15 @@ export async function fetchIndex(src: string, signal: AbortSignal): Promise<bool
   return true;
 }
 
+/** The element has said nothing at all, as against an error of its own. */
+class Late extends Error {}
+
 function next(video: HTMLVideoElement, event: string, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     const listening = new AbortController();
     const settle = (done: () => void) => () => { listening.abort(); clearTimeout(timer); done(); };
     const fail = settle(() => reject(new Error(`no ${event}`)));
-    const timer = setTimeout(fail, TIMEOUT_MS);
+    const timer = setTimeout(settle(() => reject(new Late(`no ${event} in time`))), TIMEOUT_MS);
     video.addEventListener(event, settle(resolve), { signal: listening.signal });
     video.addEventListener("error", fail, { signal: listening.signal });
     signal.addEventListener("abort", fail, { signal: listening.signal });
@@ -80,8 +85,9 @@ function isBlack(picture: HTMLCanvasElement): boolean {
 }
 
 /**
- * Rejects when nothing at all is known; `picture` is null when only the size
- * is. `onSize` hears the size as soon as it is known.
+ * Rejects when there is no picture, with the reason: a file without one, or
+ * one that could not be read on. `onSize` hears the size as soon as it is
+ * known, also when no picture follows.
  */
 export async function takeVideoStill(
   src: string,
@@ -116,10 +122,10 @@ export async function takeVideoStill(
         drawn = true;
         if (!isBlack(canvas)) break;
       }
-    } catch { /* what was drawn so far, or the size alone, is still worth showing */ }
-    const picture = drawn
-      ? await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.8))
-      : null;
+    } catch (error) {
+      if (!drawn) throw error; // what was drawn so far is still worth showing
+    }
+    const picture = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.8));
     return { width, height, picture };
   } finally {
     // Ends the transfer and frees the decoder and the pixels now, not at some later collection.
@@ -137,6 +143,8 @@ interface Watched {
   due: number;
   /** How often the file was read and gave no picture. */
   blanks: number;
+  /** How often the line was alive and too slow, since the last sign that this may have changed. */
+  slow: number;
   show: (still: VideoStill) => void;
 }
 
@@ -171,7 +179,7 @@ export class VideoStills {
   }
 
   watch(player: HTMLVideoElement, show: (still: VideoStill) => void): void {
-    this.watched.set(player, { near: false, misses: 0, due: 0, blanks: 0, show });
+    this.watched.set(player, { near: false, misses: 0, due: 0, blanks: 0, slow: 0, show });
     this.observer.observe(player);
   }
 
@@ -233,25 +241,48 @@ export class VideoStills {
     };
     const width = Math.ceil(player.clientWidth * window.devicePixelRatio);
     const readable = await fetchIndex(src, signal).catch(() => null);
-    const still = readable ? await takeVideoStill(src, width, signal, (size) => void show(size)).catch(() => null) : null;
+    let late = false;
+    const still = readable
+      ? await takeVideoStill(src, width, signal, (size) => void show(size)).catch((error) => { late = error instanceof Late; })
+      : undefined;
     this.attempt = null;
-    // iOS Safari often reads on for an element that is gone.
-    navigator.serviceWorker?.controller?.postMessage({
-      type: "txt-still-done", mediaId: player.dataset.swMedia, playing: !player.paused,
-    });
+    const missing = endReading(player);
     if (still?.picture) {
       await show(still);
       this.forget(player);
     } else if (!signal.aborted) {
-      if (readable !== null) state.blanks += readable ? 1 : MAX_BLANKS;
+      const lost = readable === null ? "failed" : readable ? await missing : undefined;
+      // An element with an error of its own did not wait for more: it is the file.
+      if (lost === "arriving" && late) state.slow += 1;
+      else if (lost !== "failed") state.blanks += readable ? 1 : MAX_BLANKS;
       state.misses += 1;
-      state.due = state.blanks < MAX_BLANKS ? Date.now() + Math.min(30_000, 1000 * 2 ** state.misses) : Infinity;
+      state.due = Math.max(state.blanks, state.slow) < MAX_BLANKS
+        ? Date.now() + Math.min(30_000, 1000 * 2 ** state.misses) : Infinity;
     }
   }
 }
 
+/**
+ * Ends the reading for a picture (iOS Safari often reads on for an element
+ * that is gone) and asks what of it has not arrived. The element cannot tell:
+ * a lost line is one error in Safari, another in Chromium, or no word at all,
+ * just as a film it cannot show. No answer counts as not read.
+ */
+function endReading(player: HTMLVideoElement): Promise<"arriving" | "failed" | undefined> {
+  return new Promise((resolve) => {
+    const { port1, port2 } = new MessageChannel();
+    const answer = (missing?: "arriving" | "failed"): void => { clearTimeout(timer); port1.close(); resolve(missing); };
+    const timer = setTimeout(answer, ANSWER_MS, "failed");
+    port1.onmessage = ({ data }: MessageEvent) => answer(data.missing);
+    navigator.serviceWorker?.controller?.postMessage({
+      type: "txt-still-done", mediaId: player.dataset.swMedia, playing: !player.paused,
+    }, [port2]);
+  });
+}
+
 function renew(state: Watched): void {
   if (state.blanks >= MAX_BLANKS) return;
+  state.slow = 0;
   state.misses = 0;
   state.due = 0;
 }

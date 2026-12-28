@@ -59,8 +59,10 @@ import { shareApp } from "./share.ts";
 import { VideoStills } from "./video-still.ts";
 import type { VideoStill } from "./video-still.ts";
 import { SerialQueue } from "./serial-queue.ts";
+import { ShareLinks } from "./share-links.ts";
 import { SheetNames } from "./sheet-names.ts";
 import type { SheetReader } from "./sheet-names.ts";
+import { SheetVisibility } from "./sheet-visibility.ts";
 import { SyncEngine, normalizedEqual } from "./sync.ts";
 import { forgetMark, hasOpenedSheet, RevisionGuard, RollbackError } from "./revision-guard.ts";
 import { ServiceWorkerBridge } from "./service-worker-bridge.ts";
@@ -398,20 +400,19 @@ function editorHasFocus(): boolean {
 /**
  * Opens a list. With all its steps it is one request in the queue, so a
  * question of the sync engine waits until it is closed. `make`: `page` is
- * only the frame, and its rows still have to be fetched. `later`: nobody
- * tapped for it now, so it waits until an open list is closed.
+ * only the frame, and its rows still have to be fetched. Answers false when
+ * the page was taken away instead of being closed.
  */
-function openTray(
+async function openTray(
   from: HTMLElement,
   place: "sheets" | "more" | "page",
   page: TrayPage,
   make?: () => Promise<TrayPage>,
-  later = false,
-): void {
-  if (tray.isOpen && !later) return; // asked for twice in one moment: it opens once
-  void dialogQueue.run(async () => {
+): Promise<boolean> {
+  if (tray.isOpen) return true; // asked for twice in one moment: it opens once
+  return dialogQueue.run(async () => {
     keyboard.leaves();
-    await tray.open({
+    const closed = await tray.open({
       from, place, page, make,
       restoreFocus: () => {
         if (caretBefore && place !== "page") state.editor?.focus();
@@ -419,6 +420,7 @@ function openTray(
       },
     });
     lastDialogAnswerAt = performance.now();
+    return closed;
   });
 }
 
@@ -921,7 +923,14 @@ async function materializeImage(
 /* ------------------------------------------------------------------ */
 
 async function attachFiles(files: File[], position: number): Promise<void> {
-  if (!state.bridge || !state.unlocked || !state.editor || state.switchingSheet || state.guest) return;
+  const { unlocked: vault } = state;
+  // An attachment belongs to its sheet for good: first it has to be clear which one this is.
+  await sheetIsClear();
+  if (!state.bridge || !vault || state.unlocked !== vault || !state.editor || state.switchingSheet || state.guest) return;
+  if (state.sync?.held) {
+    toast(t("添付に失敗しました: {message}", { message: t("シートを開けませんでした。") }));
+    return;
+  }
   const generation = state.sessionGeneration;
   for (const file of files) {
     if (generation !== state.sessionGeneration || !state.bridge || !state.editor) return;
@@ -1105,22 +1114,31 @@ async function readDocument(sheetId?: string, share?: SheetShare): Promise<Loade
   return { data: loaded.data, etag: loaded.etag };
 }
 
+/**
+ * `underWords`: the words on the page were typed for this sheet, which is
+ * still blank. It comes up under them: the text is not touched, and the
+ * session before goes on until this one can take its place.
+ */
 async function startSession(
   vault: UnlockedVault,
   acceptOlderCopy = false,
-  selected?: { sheetId?: string; first: LoadedDocument; guest?: Guest },
+  selected?: { sheetId?: string; first: LoadedDocument; guest?: Guest; underWords?: boolean },
 ): Promise<void> {
   const sheetId = selected?.sheetId;
   const guest = selected?.guest;
-  state.sessionGeneration += 1;
-  const generation = state.sessionGeneration;
-  serviceWorkerBridge?.reset();
-  mediaReady = Promise.resolve(false);
+  const before = selected?.underWords ? { sync: state.sync, bridge: state.bridge } : null;
+  let generation = state.sessionGeneration;
+  const begin = (): void => {
+    generation = state.sessionGeneration += 1;
+    serviceWorkerBridge?.reset();
+    mediaReady = Promise.resolve(false);
+  };
+  if (!before) begin();
   let startedBridge: CryptoBridge | null = null;
   let sessionRevisions!: RevisionGuard;
 
   try {
-    setSyncState("saving", t("読み込み中"));
+    if (!before) setSyncState("saving", t("読み込み中"));
     if (!guest) sheetNames.open(vault);
     const bridge = new CryptoBridge(cryptoWorkerUrl());
     startedBridge = bridge;
@@ -1132,20 +1150,17 @@ async function startSession(
     let first = selected?.first ?? (await Promise.all([readDocument(sheetId), api.session()]))[0];
     if (generation !== state.sessionGeneration) { bridge.lock(); return; }
     if (first.data.accountId !== vault.accountId) throw new Error(t("文書を取得できません。"));
-    state.documentId = first.data.documentId;
-    if (sheetId === undefined && !guest) state.mainDocumentId = first.data.documentId;
-    state.sheetId = sheetId;
-    state.guest = guest;
+    const { documentId } = first.data;
     if (window.__txtDebug) window.__txtDebug.step = "session:document-done";
 
     const key = sheetId !== undefined && !guest
-      ? await deriveSheetRoot(vault.vaultKey, vault.accountId, state.documentId, first.data.keyVersion)
+      ? await deriveSheetRoot(vault.vaultKey, vault.accountId, documentId, first.data.keyVersion)
       : vault.vaultKey;
     try {
       await bridge.unlock({
         vaultKey: key,
         accountId: vault.accountId,
-        documentId: state.documentId,
+        documentId,
         keyVersion: first.data.keyVersion,
       });
     } finally {
@@ -1160,7 +1175,7 @@ async function startSession(
     if (!selected) try {
       const expiresAt = await keepVaultKey({
         accountId: vault.accountId,
-        documentId: state.documentId,
+        documentId,
         keyVersion: first.data.keyVersion,
         vaultKey: vault.vaultKey,
       });
@@ -1213,6 +1228,16 @@ async function startSession(
     const editorModule = state.editor ? null : await loadEditorModule();
 
   if (generation !== state.sessionGeneration) { bridge.lock(); return; }
+  if (before) {
+    if (!isEmptyDocumentModel(document) || holdsAttachment()) throw new Error("no blank sheet for these words");
+    before.sync?.stop();
+    before.bridge?.lock();
+    begin();
+  }
+  state.documentId = documentId;
+  if (sheetId === undefined && !guest) state.mainDocumentId = documentId;
+  state.sheetId = sheetId;
+  state.guest = guest;
   state.unlocked = vault;
   state.bridge = bridge;
   state.document = document;
@@ -1256,7 +1281,7 @@ async function startSession(
     state.editor = editor;
   }
   editor.setEditable(guest?.mode !== "read");
-  editor.replaceDocument(document);
+  if (!before) editor.replaceDocument(document);
   // The editor resolves media metadata through `state.document`; it must hold
   // the freshly decrypted model *before* the editor builds its node views.
   state.document = document;
@@ -1336,6 +1361,7 @@ async function startSession(
     baseEtag: first.etag ?? null,
     baseSyncEpoch: first.data.syncEpoch,
     baseRevision: first.data.encryptedRevision,
+    baseDocument: before ? document : undefined,
     revisions: sessionRevisions,
   });
   state.sync = sync;
@@ -1343,14 +1369,15 @@ async function startSession(
   // Local draft recovery (§9.6, §10.6): a draft is only meaningful when it
   // holds input the server does not have yet. Committed snapshots are dropped
   // once saved, so anything left here is either unsynced or provisional.
-  const draft = guest?.mode === "read" ? null : await loadDraft({
+  const draft = before || guest?.mode === "read" ? null : await loadDraft({
     vaultKey: vault.vaultKey,
     accountId: vault.accountId,
     documentId: state.documentId,
     sceneId: draftSceneId,
-    sharedFallback: guest?.mode === "edit",
+    fallback: guest?.mode === "edit" ? "shared:" : undefined,
     keyVersion: vault.keyVersion,
   });
+  if (!before && !guest) await findWaitingWords(vault);
   if (generation !== state.sessionGeneration) return;
   // Any draft whose content differs from the server copy is unsynced input,
   // whether or not a save for it had started when it was written. A draft that
@@ -1434,7 +1461,12 @@ async function startSession(
   sync.start();
   showApp();
   if (!draftAdopted && bridge.lastDroppedMediaIds.length === 0) setSyncState("idle");
-  if (selected) {
+  if (before) {
+    if (!editor.isEmpty) sync.noteCommittedChange();
+    // From here on this sheet's own draft holds the words.
+    if (before.sync) void sync.takeWords(before.sync);
+    void forgetUndo(editor, sync);
+  } else if (selected) {
     goToPlace(editor);
     placeCaret();
   } else if (state.pendingImport) void offerImport();
@@ -1447,6 +1479,8 @@ async function startSession(
     // the session was published — not the session either.
     if (startedBridge && state.bridge === startedBridge) releaseSession();
     startedBridge?.lock();
+    // The session before the words were to move is still there, and goes on.
+    if (before && state.bridge === before.bridge) throw error;
     if (generation !== state.sessionGeneration) return;
     forgetSheetNames();
     // A failed start must never present as an empty document.
@@ -1593,6 +1627,10 @@ function releaseSession(): void {
   state.sheetId = undefined;
   updateSheetControl();
   state.pendingImport = null;
+  waitingWords = null;
+  wordsSettle?.end();
+  wordsSettle = toldAbout = null;
+  window.clearTimeout(settleTimer);
   // Nothing typed or shown while unlocked stays in the DOM behind the gate.
   abandonDialogs();
   elements.recoveryInput.value = "";
@@ -1632,24 +1670,26 @@ function lockVault(title: string): void {
  * only an explicit user action ends the unlocked page's editing session.
  */
 async function lockNow(): Promise<void> {
-  if (!state.unlocked) return;
-  const { sync, sessionGeneration: generation } = state;
-  void forgetKeptVaultKey(state.unlocked.accountId).catch(() => undefined);
-  const stored = async (): Promise<boolean> => await sync?.persistDraftNow() ?? true;
+  // The vault and not the generation: another sheet may come up under new
+  // words just now, and that must not get in the way of the lock.
+  const { unlocked: vault } = state;
+  if (!vault) return;
+  void forgetKeptVaultKey(vault.accountId).catch(() => undefined);
+  const stored = async (): Promise<boolean> => await state.sync?.persistDraftNow() ?? true;
   const lock = (): void => lockVault(t("ロックしました。"));
   // Written while the menu still covers the page: a question that waits behind
   // it must not come up for the moment before the lock.
   const isStored = await stored();
-  if (generation !== state.sessionGeneration) return;
+  if (state.unlocked !== vault) return;
   if (isStored) {
     leaveTray(lock);
     return;
   }
   leaveTray(async () => {
     // The only copy is on this screen, and a lock takes it away.
-    await Promise.race([sync?.saveBeforeSwitch(), pause(SEND_MS)]);
+    await sendWhatIsLeft();
     const isSafe = await stored();
-    if (generation !== state.sessionGeneration) return;
+    if (state.unlocked !== vault) return;
     const answer = isSafe ? "lock" : await showDialog({
       title: t("まだ保存できていない文があります"),
       body: t("送信も、この端末への保存もできませんでした。いまロックすると、この文は消えます。"),
@@ -1658,7 +1698,7 @@ async function lockNow(): Promise<void> {
         { label: t("消してロックする"), value: "lock", tone: "danger" },
       ],
     });
-    if (answer === "lock" && generation === state.sessionGeneration) lock();
+    if (answer === "lock" && state.unlocked === vault) lock();
   });
 }
 
@@ -1697,7 +1737,10 @@ async function loginFlow(sheetId?: string): Promise<void> {
     if (sheetId !== undefined) sheet = await readOwnSheet(sheetId);
     await startSession(vault, false, sheet);
     // Back to the text, not to the button that leaves the sheet.
-    if (sheet && state.sheetId === sheetId && state.unlocked === vault) state.editor?.focus();
+    if (sheet && state.sheetId === sheetId && state.unlocked === vault) {
+      state.editor?.focus();
+      if (state.pendingImport) void offerImport();
+    }
   } catch (error) {
     // The sheet was read but cannot be opened: its own gate says so, and leads
     // to the main sheet and to the restore point.
@@ -2388,7 +2431,7 @@ async function openArchiveDetail(summary: ArchiveSummary, meta: ArchiveMeta | nu
     deleteButton.className = "button secondary is-danger";
     setToolButton(deleteButton, t("削除"), "trash");
     deleteButton.addEventListener("click", () => {
-      openTray(deleteButton, "page", askPage({
+      void openTray(deleteButton, "page", askPage({
         title: t("このバックアップを削除しますか"),
         body: t("削除すると元に戻せません。このバックアップだけで使われている添付も削除対象になります。"),
         confirm: t("削除する"),
@@ -2473,9 +2516,23 @@ const sheetNames = new SheetNames({
       tray.patch(id, sheetName(sheetNames, id));
       return;
     }
+    visibility.keep((sheet) => sheetNames.entry(sheet)?.hidden);
     updateSheetControl();
     addArrivedSheets();
   },
+});
+
+/** Which sheets are hidden, and what the server still has to be told about it. */
+const visibility = new SheetVisibility({
+  send: (id, hidden) => api.setSheetHidden(id, hidden),
+  show: (id, hidden) => {
+    sheetNames.change(id, { hidden });
+    if (tray.pageId !== "organize") return;
+    tray.patch(id, sheetSwitch(id, hidden, state.sheetId ?? MAIN));
+    const count = document.getElementById(COUNT_ID);
+    if (count) count.textContent = sheetCount(sheetNames);
+  },
+  failed: () => tellFailure(t("シートの表示を変更できませんでした。通信を確認してください。")),
 });
 
 /** One worker for any number of sheets; it brings out a first line, never a text. */
@@ -2508,6 +2565,7 @@ async function unlockSheet(bridge: CryptoBridge, vault: UnlockedVault, id: strin
 
 /** What is only known while the key is there: names, places in the text, sizes of videos. */
 function forgetSheetNames(): void {
+  visibility.end();
   sheetNames.wipe();
   places.clear();
   videoSizes.clear();
@@ -2529,7 +2587,8 @@ function updateSheetControl(): void {
   }
   // Locked, or between two sheets: there the old name stays until the new text is on the page.
   if (!unlocked || !editor) return;
-  if (sheetId !== undefined) sheetNames.note(sheetId, describeDocument(editor.toDocumentModel(state.document.media)));
+  // Words that have no sheet yet do not name the one below them.
+  if (sheetId !== undefined) sheetNames.note(sheetId, describeDocument(state.sync?.held ?? editor.toDocumentModel(state.document.media)));
   const others = sheetNames.entries.filter(({ id }) => id !== sheetId);
   const visible = others.filter(({ hidden }) => !hidden).length + (sheetId === undefined ? 0 : 1);
   const name = sheetId === undefined ? t("メイン") : sheetNames.nameOf(sheetId) ?? "";
@@ -2598,6 +2657,18 @@ async function createSheet(vault: UnlockedVault, model: DocumentModel): Promise<
   }
 }
 
+/** The same, and it is in the list from now on. */
+async function addNewSheet(vault: UnlockedVault, model: DocumentModel): Promise<string> {
+  const id = await createSheet(vault, model);
+  if (state.unlocked === vault) {
+    sheetNames.add(id);
+    // Known to be blank: if it cannot be opened now, the next attempt takes it and makes no other one.
+    sheetNames.note(id, describeDocument(model));
+  }
+  return id;
+}
+
+const isLimit = (error: unknown): boolean => error instanceof ApiRequestError && error.code === "SHEET_LIMIT";
 
 /** Stands for "a blank sheet": one that is still empty, or else a new one. */
 const BLANK = Symbol("blank");
@@ -2645,8 +2716,10 @@ async function switchSheet(target: SwitchTarget): Promise<void> {
 }
 
 async function changeSheet(target: SwitchTarget): Promise<void> {
-  const { unlocked: vault, sync, editor, sessionGeneration: generation } = state;
-  if (!vault || !sync || !editor) return;
+  const { unlocked: vault } = state;
+  await sheetIsClear();
+  const { sync, editor, sessionGeneration: generation } = state;
+  if (!vault || state.unlocked !== vault || !sync || !editor) return;
   if (!await reachSafePoint(editor) || generation !== state.sessionGeneration) return;
   if (state.attaching.size > 0) {
     toast(t("添付のアップロード中は実行できません"));
@@ -2658,53 +2731,254 @@ async function changeSheet(target: SwitchTarget): Promise<void> {
       toast(t("切り替える前に、このシートの同期を完了してください。"));
       return;
     }
+    // Words that have found no sheet stay on this device, and are offered again.
+    const left = sync.held !== null && !editor.isEmpty;
+    if (left && !await sync.persistDraftNow()) {
+      toast(t("操作を完了できませんでした。"));
+      return;
+    }
     if (generation !== state.sessionGeneration) return;
     setSyncState("saving", t("読み込み中"));
     let sheetId = target === BLANK ? await sheetNames.findBlank(state.sheetId) : typeof target === "string" ? target : undefined;
     if (generation !== state.sessionGeneration) return;
-    if (typeof target === "object" || (target === BLANK && sheetId === undefined)) {
-      sheetId = await createSheet(vault, target === BLANK ? createEmptyDocument() : target as DocumentModel);
-      if (generation !== state.sessionGeneration) return;
-      sheetNames.add(sheetId);
+    const waiting = waitingWords?.model === target ? waitingWords : null;
+    let onBlank: DocumentModel | null = null;
+    if (target === BLANK) sheetId ??= await addNewSheet(vault, createEmptyDocument());
+    else if (typeof target === "object") {
+      try {
+        sheetId = await addNewSheet(vault, target);
+        if (target === state.pendingImport) state.pendingImport = null;
+        if (waiting) await forgetWaitingWords(vault, waiting);
+      } catch (error) {
+        // At the limit a sheet that is blank takes the text all the same.
+        sheetId = isLimit(error) ? await sheetNames.findBlank() : undefined;
+        if (sheetId === undefined) throw error;
+        onBlank = target;
+      }
     }
-    if (target === state.pendingImport) state.pendingImport = null;
+    if (generation !== state.sessionGeneration) return;
     const first = await readDocument(sheetId);
     if (generation !== state.sessionGeneration) return;
-    rememberPlace();
+    if (!left) rememberPlace();
     releaseSession();
     elements.app.inert = true;
     await startSession(vault, false, { sheetId, first });
+    if (onBlank && state.unlocked === vault) await writeOnBlank(vault, onBlank, waiting);
+    if (left && state.unlocked === vault) toast(t("端末に保存済み・未同期"));
   } catch (error) {
     // The sheet that was open is still there. An expired session is said at
     // once, with the way out of it, and not only at the next look for changes.
     if (generation === state.sessionGeneration) {
       if (error instanceof ApiRequestError && error.status === 401) setSyncState("auth-expired", t("再ログインが必要です。"));
-      else setSyncState("idle");
+      else setSyncState(sync.held && !editor.isEmpty ? "local-only" : "idle");
     }
-    toast(error instanceof ApiRequestError && error.code === "SHEET_LIMIT" ? limitMessage() : t("シートを開けませんでした。"));
+    toast(isLimit(error) ? limitMessage() : t("シートを開けませんでした。"));
   } finally {
     elements.app.inert = false;
     if (state.unlocked) placeCaret();
   }
 }
 
+/** The text of an import on the blank sheet that has just come up. */
+async function writeOnBlank(vault: UnlockedVault, model: DocumentModel, waiting: WaitingWords | null): Promise<void> {
+  const { editor, sync } = state;
+  if (!editor?.isEmpty || !sync) { // written on in the meantime
+    state.pendingImport = model;
+    waitingWords = waiting;
+    throw new Error("no blank sheet for this text");
+  }
+  editor.applyRemoteDocument(model);
+  editor.setCaret();
+  updateEmptyHint();
+  sync.noteCommittedChange();
+  if (!waiting || !await sync.persistDraftNow()) return;
+  state.pendingImport = null;
+  await forgetWaitingWords(vault, waiting);
+}
+
 /** The page with the plus. A sheet that is still blank is used again, so a wrong tap costs nothing. */
 async function openBlankSheet(): Promise<void> {
-  const { sheetId, editor, sync, sessionGeneration: generation } = state;
+  const { sheetId, editor, sync, attaching } = state;
   if (!state.unlocked || state.guest) return;
-  if (sheetId !== undefined && editor?.isEmpty) {
-    // The caret at once, within the tap: only then does a phone bring up its keyboard.
-    editor.focus();
-    const unused = await sync?.saveBeforeSwitch() ? await sheetNames.isUnused(sheetId) : false;
-    // Someone who has begun to write stays where they are.
-    if (generation !== state.sessionGeneration || !editor.isEmpty) return;
-    // Also without a connection: it is blank, and nothing better can be had.
-    if (unused !== false) {
-      toast(t("このシートは、まだ白紙です。"));
+  const isBlank = sync?.held || (editor?.isEmpty && attaching.size === 0);
+  if (sheetId === undefined || !isBlank) {
+    await switchSheet(BLANK);
+    return;
+  }
+  // The caret at once, within the tap: only then does a phone bring up its keyboard.
+  editor?.focus();
+  await settleWords();
+}
+
+/* ------------------------------------------------------------------ */
+/* Words that have no sheet yet (spec §21)                             */
+/* ------------------------------------------------------------------ */
+
+/** Begins the name under which they are kept on this device: no sheet takes them for its own draft. */
+const NO_SHEET = "blank:";
+/** After a failure a sheet is looked for again: also at the limit, where a link may be turned off meanwhile. */
+const SETTLE_AGAIN_MS = 15_000;
+/** Someone who has just deleted their words may be about to write them anew. */
+const REWRITE_MS = 10_000;
+
+/** Under way: finding out which sheet the words on the page belong to. `end`: the session is over. */
+let wordsSettle: { done: Promise<void>; end(): void } | null = null;
+let settleTimer: number | undefined;
+/** For whose words it has been said why they have no sheet. */
+let toldAbout: SyncEngine | null = null;
+
+/** `again`: nobody tapped for it, so it is quiet about a failure that was reported before. */
+function settleWords(again = false): Promise<void> {
+  if (wordsSettle) return wordsSettle.done;
+  let end!: () => void;
+  const ended = new Promise<void>((resolve) => { end = resolve; });
+  const search = {
+    end,
+    done: Promise.race([ended, findSheetForWords(again)]).finally(() => { if (wordsSettle === search) wordsSettle = null; }),
+  };
+  wordsSettle = search;
+  return search.done;
+}
+
+/** For what depends on which sheet this is: waits for the search, and makes one that failed once more. */
+function sheetIsClear(): Promise<void> | undefined {
+  return state.sync?.held ? settleWords(true) : wordsSettle?.done;
+}
+
+/**
+ * The plus has put the caret on a blank sheet, and someone may hold a link to
+ * it. Until that is known, nothing that is typed there is sent. If it is so,
+ * another sheet comes up under the words: the page itself is not touched, so
+ * no letter is lost, the keyboard of a phone stays up, and a word that is
+ * being composed goes on.
+ */
+async function findSheetForWords(again: boolean): Promise<void> {
+  const { unlocked: vault, sheetId, editor, sync, sessionGeneration: generation } = state;
+  if (!vault || sheetId === undefined || !editor || !sync) return;
+  const here = (): boolean => generation === state.sessionGeneration;
+  window.clearTimeout(settleTimer);
+  if (!again) toldAbout = null;
+  // Before anything else, within the tap: not one letter may get in ahead of it.
+  sync.hold({ documentId: state.mainDocumentId ?? sheetId, sceneId: NO_SHEET + crypto.randomUUID() });
+  // A sheet that was written on and emptied has to be empty for everyone first.
+  const inSync = await sync.saveBeforeSwitch();
+  if (!here()) return;
+  const unused = inSync ? await sheetNames.isUnused(sheetId) : false;
+  if (!here()) return;
+  const sayBlank = (): void => { if (!again && here() && editor.isEmpty) toast(t("このシートは、まだ白紙です。")); };
+  // Only Undo can have brought an attachment back: this is that sheet again, and it cannot be moved.
+  const cameBack = holdsAttachment();
+  if (cameBack || unused) {
+    if (cameBack) void forgetUndo(editor, sync);
+    await sync.release();
+    sayBlank();
+    return;
+  }
+  if (unused === undefined) {
+    // Nobody could be asked. It is blank and can be written on; but what cannot be confirmed is not used (spec §21).
+    sayBlank();
+    settleAgainLater();
+    return;
+  }
+
+  let failure: unknown = null;
+  if (inSync) {
+    try {
+      await moveWords(vault, sheetId, here);
       return;
+    } catch (error) {
+      if (!here()) return;
+      if (error instanceof ApiRequestError && error.status === 401) setSyncState("auth-expired", t("再ログインが必要です。"));
+      failure = error;
     }
   }
-  await switchSheet(BLANK);
+  const message = !inSync ? t("切り替える前に、このシートの同期を完了してください。")
+    : isLimit(failure) ? limitMessage() : t("シートを開けませんでした。");
+  const isKnown = !again || toldAbout === sync;
+  // About words that wait for the sheet below them, the line at the edge says enough.
+  if (toldAbout !== sync && (inSync || editor.isEmpty)) {
+    toast(message);
+    toldAbout = sync;
+  }
+  // Nothing was typed, or it was given up: whoever writes now has been told where they are.
+  if (editor.isEmpty && isKnown && sync.wordsRest > REWRITE_MS) await sync.release();
+  // Otherwise the words stay on the page and on this device; the sheet below them never gets them.
+  else settleAgainLater();
+}
+
+/** Puts a blank sheet of their own under the words. */
+async function moveWords(vault: UnlockedVault, from: string, here: () => boolean): Promise<void> {
+  let sheetId = await sheetNames.findBlank(from);
+  if (!here()) return;
+  if (sheetId !== undefined && await hasDraft(vault, sheetId)) sheetId = undefined; // that text would be lost under them
+  if (!here()) return;
+  sheetId ??= await addNewSheet(vault, createEmptyDocument());
+  const first = await readDocument(sheetId);
+  if (here()) await startSession(vault, false, { sheetId, first, underWords: true });
+}
+
+async function hasDraft(vault: UnlockedVault, documentId: string): Promise<boolean> {
+  // A key of its own: a lock in the meantime wipes the other one, and a draft that does not open is deleted.
+  const vaultKey = vault.vaultKey.slice();
+  try {
+    return await loadDraft({ vaultKey, accountId: vault.accountId, documentId, keyVersion: vault.keyVersion }) !== null;
+  } finally {
+    vaultKey.fill(0);
+  }
+}
+
+function settleAgainLater(): void {
+  window.clearTimeout(settleTimer);
+  settleTimer = window.setTimeout(settleAgain, SETTLE_AGAIN_MS);
+}
+
+/** Not under a list or a question that is about the sheet as it is now. */
+function settleAgain(): void {
+  if (!state.sync?.held) return;
+  if (dialogQueue.isIdle && !state.switchingSheet) void settleWords(true);
+  else settleAgainLater();
+}
+
+function holdsAttachment(): boolean {
+  return state.editor ? referencedMediaIds(state.editor.toDocumentModel({})).length > 0 : false;
+}
+
+/** Undo does not go back into another sheet; never while a word is being composed (spec §9.3). */
+async function forgetUndo(editor: Editor, sync: SyncEngine): Promise<void> {
+  while (state.sync === sync && !editor.isSafePoint()) await pause(50);
+  if (state.sync === sync) editor.clearHistory();
+}
+
+/** Words that were left without a sheet, by a lock or a closed page: offered for one like an import. */
+interface WaitingWords {
+  model: DocumentModel;
+  sceneId: string;
+}
+let waitingWords: WaitingWords | null = null;
+
+async function findWaitingWords(vault: UnlockedVault): Promise<void> {
+  const { mainDocumentId: documentId, sessionGeneration: generation } = state;
+  if (!documentId || state.pendingImport) return;
+  try {
+    const draft = await loadDraft({
+      vaultKey: vault.vaultKey, accountId: vault.accountId, documentId, keyVersion: vault.keyVersion,
+      sceneId: NO_SHEET, fallback: NO_SHEET,
+    });
+    if (!draft || generation !== state.sessionGeneration) return;
+    // The text only: an attachment belongs to the sheet it was put on.
+    const { blocks } = JSON.parse(draft.documentJson) as DocumentModel;
+    const text = blocks.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
+    const model: DocumentModel = { schemaVersion: 1, blocks: [{ id: crypto.randomUUID(), type: "text", text }], media: {} };
+    state.pendingImport = model;
+    waitingWords = { model, sceneId: draft.sceneId };
+  } catch {
+    // Nothing that can be offered; the sheet opens all the same.
+  }
+}
+
+async function forgetWaitingWords(vault: UnlockedVault, { sceneId }: WaitingWords): Promise<void> {
+  waitingWords = null;
+  if (state.mainDocumentId) await clearDraft({ accountId: vault.accountId, documentId: state.mainDocumentId, sceneId }).catch(() => undefined);
 }
 
 /** The rows stay as they were when the list was opened; the names go on arriving. */
@@ -2745,43 +3019,20 @@ function addArrivedSheets(): void {
 function showSheets(): void {
   if (!state.unlocked || state.guest) return;
   const known = sheetNames.listed;
-  const asked = sheetNames.ask();
-  openTray(elements.sheetButton, "sheets", sheetListPage(), known ? undefined : async () => {
-    await asked;
+  if (known) void sheetNames.ask();
+  void openTray(elements.sheetButton, "sheets", sheetListPage(), known ? undefined : async () => {
+    await sheetNames.ask(); // anew with every attempt
     if (!sheetNames.listed) throw new Error("no list");
     return sheetListPage();
   });
 }
 
 function organizeSheets(): TrayPage {
-  const { sessionGeneration: generation } = state;
-  const list = sheetList();
-  /** What the server holds. It is told one change after the other, and only the last word of several quick ones. */
-  const stored = new Map(list.entries.map(({ id, hidden }) => [id, hidden]));
-  const changes = new SerialQueue();
-  const set = (id: string, hidden: boolean): void => {
-    sheetNames.change(id, { hidden });
-    tray.patch(id, sheetSwitch(id, hidden, list.openSheet));
-    const count = document.getElementById(COUNT_ID);
-    if (count) count.textContent = sheetCount(sheetNames);
-  };
-  return organizePage(list, {
+  return organizePage(sheetList(), {
     back: () => tray.show(sheetListPage()),
     toggle: (id) => {
       tray.say("");
-      set(id, !sheetNames.entry(id)?.hidden);
-      void changes.run(async () => {
-        const hidden = sheetNames.entry(id)?.hidden === true;
-        if (generation !== state.sessionGeneration || hidden === stored.get(id)) return;
-        try {
-          await api.setSheetHidden(id, hidden);
-          stored.set(id, hidden);
-        } catch {
-          if (generation !== state.sessionGeneration) return;
-          set(id, stored.get(id) === true);
-          tellFailure(t("シートの表示を変更できませんでした。通信を確認してください。"));
-        }
-      });
+      visibility.change(id, !sheetNames.entry(id)?.hidden);
     },
   });
 }
@@ -2796,7 +3047,7 @@ let prefetchedArchives: ArchiveListResponse | null = null;
 function showMoreMenu(): void {
   if (!state.unlocked || state.guest) return;
   prefetchedArchives = null;
-  openTray(elements.moreButton, "more", moreMenuPage());
+  void openTray(elements.moreButton, "more", moreMenuPage());
   const { sessionGeneration: generation } = state;
   if (state.sheetId !== undefined) {
     // Another device may have made an edit link: known the next time.
@@ -2946,7 +3197,7 @@ async function endSession(): Promise<void> {
   // cannot be sent stays here encrypted, for its owner to take up after the
   // next sign-in (spec §6.4); the sync engine drops the draft of a save
   // that went through.
-  await Promise.race([state.sync?.saveBeforeSwitch(), pause(SEND_MS)]);
+  await sendWhatIsLeft();
   await dialogQueue.whenIdle();
   if (!(await state.sync?.persistDraftNow() ?? true)) {
     // Neither sent nor stored: the only copy is on this screen, and it stays
@@ -3127,7 +3378,10 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden) sheetNames.lookAgain();
 });
 window.addEventListener("focus", () => sheetNames.lookAgain());
-window.addEventListener("online", () => sheetNames.retry());
+window.addEventListener("online", () => {
+  sheetNames.retry();
+  settleAgain();
+});
 
 async function boot(): Promise<void> {
   waitAtGate(t("読み込み中"));
@@ -3206,17 +3460,23 @@ async function boot(): Promise<void> {
 }
 
 async function offerImport(): Promise<void> {
-  if (!state.pendingImport || !state.unlocked || state.guest) return;
+  const { pendingImport, unlocked: vault } = state;
+  if (!pendingImport || !vault || state.guest) return;
+  // Written here before, and nowhere else: only a clear word gives it up.
+  const waiting = waitingWords?.model === pendingImport ? waitingWords : null;
   const decision = await showDialog({
-    title: t("追加シートとして取り込む"),
-    body: textParagraph(extractPlainText(state.pendingImport), "link-preview-text"),
+    title: waiting ? t("未同期の入力が残っています") : t("追加シートとして取り込む"),
+    body: textParagraph(extractPlainText(pendingImport), "link-preview-text"),
     actions: [
-      { label: t("取り込む"), value: "import" },
-      { label: t("やめる"), value: "cancel", primary: false },
+      { label: waiting ? t("追加シートとして取り込む") : t("取り込む"), value: "import" },
+      { label: waiting ? t("破棄する") : t("やめる"), value: "cancel", primary: false },
     ],
   });
   if (decision === "import" && state.pendingImport) await switchSheet(state.pendingImport);
-  else if (decision === "cancel") state.pendingImport = null;
+  else if (decision === "cancel") {
+    state.pendingImport = null;
+    if (waiting) await forgetWaitingWords(vault, waiting);
+  }
 }
 
 function showGuestError(): void {
@@ -3317,10 +3577,12 @@ async function restoreCheckpoint(vault: UnlockedVault, sheetId: string, checkpoi
     await unlockSheet(bridge, vault, sheetId, stored.keyVersion);
     const fields = { mutationId: crypto.randomUUID(), encryptedRevision: nextRevision, formatVersion: stored.formatVersion, keyVersion: stored.keyVersion };
     const encrypted = await bridge.encryptDocument({ ...fields, document: recovered, documentJson: serializeDocument(recovered) });
+    // Words above it that have no sheet yet leave the page: nothing is replaced before this device has them.
+    if (state.sync?.held && !await state.sync.persistDraftNow()) throw new Error("words not stored");
     if (generation !== state.sessionGeneration) return;
-    await api.restoreSheet(sheetId, currentEtag, stored.mutationId, {
+    await shareLinks.end(sheetId, ["read", "edit"], () => api.restoreSheet(sheetId, currentEtag, stored.mutationId, {
       ...fields, ...encrypted, referencedMediaIds: referencedMediaIds(recovered),
-    });
+    }));
     if (generation !== state.sessionGeneration) return;
     const first = await readDocument(sheetId);
     if (generation !== state.sessionGeneration) return;
@@ -3356,12 +3618,13 @@ async function saveForStep(sync: SyncEngine): Promise<boolean> {
 
 /** The next step of 「…」 on a sheet that was shared for editing. */
 function undoSharing(back: () => void): void {
-  const { sheetId, unlocked: vault, sync } = state;
-  if (!sheetId || !vault || !sync) return;
   const title = t("共同編集の前に戻しますか");
   const frame = { id: "undo", title, back };
   const instead = (text: string): TrayPage => ({ ...frame, body: [paragraph(text)] });
   void tray.load(frame, async () => {
+    await sheetIsClear();
+    const { sheetId, unlocked: vault, sync } = state;
+    if (!sheetId || !vault || !sync) throw new Error("no sheet");
     if (state.attaching.size > 0) return instead(t("添付のアップロード中は実行できません"));
     // Preserve any edits in the current sheet before performing a replacement.
     if (!await saveForStep(sync)) return instead(t("このシートは、まだ同期されていません。通信を確認してください。"));
@@ -3375,6 +3638,16 @@ function undoSharing(back: () => void): void {
 }
 
 const SEND_MS = 4_000;
+
+/** Before the session ends: words that look for a sheet find one first, if that is soon enough. */
+async function sendWhatIsLeft(): Promise<void> {
+  const send = async (): Promise<void> => {
+    await sheetIsClear();
+    await state.sync?.saveBeforeSwitch();
+  };
+  await Promise.race([send(), pause(SEND_MS)]);
+}
+
 /** So long the second tap counts as the answer to 「もう一度押すと」. */
 const SECOND_ASK_MS = 10_000;
 let toldUnsentAt = Number.NEGATIVE_INFINITY;
@@ -3418,11 +3691,16 @@ async function restoreSheet(vault: UnlockedVault, sheetId: string): Promise<void
   }
 }
 
+/** One for the whole visit: a request may outlive the page it was made on. */
+const shareLinks = new ShareLinks();
+
 function manageSheetShare(): void {
-  const { sheetId } = state;
-  if (!sheetId || state.guest) return;
+  if (!state.sheetId || state.guest) return;
   const back = (): void => tray.show(moreMenuPage());
   void tray.load(shareFrame(back), async () => {
+    await sheetIsClear(); // it may be another sheet then
+    const { sheetId } = state;
+    if (!sheetId) throw new Error("no sheet");
     // 「…」 has just asked for the list of sheets: it knows whether something can be put back.
     const [{ modes }] = await Promise.all([api.listShareModes(sheetId), sheetNames.listing]);
     return sharePage(modes, sheetNames.entry(sheetId)?.hasRecovery === true, {
@@ -3430,7 +3708,7 @@ function manageSheetShare(): void {
       publish: (mode) => showNewLink(sheetId, mode),
       turnOff: (mode) => changeInTray(
         offRow(mode),
-        () => api.revokeShare(sheetId, mode),
+        () => shareLinks.end(sheetId, [mode], () => api.revokeShare(sheetId, mode)),
         t("リンクを無効にしました。"),
         t("リンクを無効にできませんでした。通信を確認してください。"),
       ),
@@ -3442,47 +3720,55 @@ function showNewLink(sheetId: string, mode: ShareMode): void {
   const { unlocked: vault } = state;
   const frame = linkFrame(mode, manageSheetShare);
   const failed = t("共有リンクの操作を完了できませんでした。");
-  void tray.load(frame, async () => {
+  void tray.load(frame, async (awaited) => {
     try {
-      const url = await publishLink(sheetId, mode);
-      if (url === null) return frame; // closed before anything was changed
-      const page = linkPage(mode, url, {
+      const link = await shareLinks.publish(sheetId, mode, () => publishLink(sheetId, mode, awaited));
+      if (!link) return frame; // closed or left before anything was changed
+      const page = linkPage(mode, link.url, {
         back: manageSheetShare,
-        copy: () => void navigator.clipboard.writeText(url).then(() => {
+        copy: () => void navigator.clipboard.writeText(link.url).then(() => {
           tray.close();
           toast(t("リンクをコピーしました。"));
         }, () => tray.say(t("コピーできませんでした。"))),
         close: () => tray.close(),
       });
-      if (tray.pageId !== frame.id) void showLinkLater(vault, sheetId, page);
+      if (!awaited()) void showLinkLater(vault, sheetId, page, () => shareLinks.works(sheetId, mode, link));
       return page;
     } catch {
-      if (tray.pageId !== frame.id && vault !== null && state.unlocked === vault) tellFailure(failed);
+      if (!awaited() && vault !== null && state.unlocked === vault) tellFailure(failed);
       return { ...frame, body: [paragraph(failed, "tray-failed")] };
     }
   });
 }
 
 /**
- * The list was closed while the link was being made. The link before it is
- * dead by now and this one cannot be read again from anywhere, so it is shown
- * all the same — once the user is not in the middle of a word.
+ * Its page was closed or left while the link was being made. The link before
+ * it is dead by now and this one cannot be read again from anywhere, so it is
+ * shown all the same: once the user is not in the middle of a word and has no
+ * other page open, unless something newer has ended it by then (`works`). It
+ * comes up unasked, so a tap at that moment was meant for the page before; if
+ * that closed it, it is shown again.
  */
-async function showLinkLater(vault: UnlockedVault | null, sheetId: string, page: TrayPage): Promise<void> {
-  while (state.switchingSheet || !(state.editor?.isSafePoint() ?? true)) await pause(50);
-  if (!vault || state.unlocked !== vault) return;
-  caretBefore = editorHasFocus();
-  const note = sheetId === state.sheetId ? undefined : sheetNames.nameOf(sheetId) ?? undefined;
-  openTray(elements.moreButton, "more", { ...page, back: undefined, note }, undefined, true);
+async function showLinkLater(vault: UnlockedVault | null, sheetId: string, page: TrayPage, works: () => boolean): Promise<void> {
+  for (let seen = false; !seen;) {
+    while (state.switchingSheet || !dialogQueue.isIdle || !(state.editor?.isSafePoint() ?? true)) await pause(50);
+    if (!vault || state.unlocked !== vault || !works()) return;
+    caretBefore = editorHasFocus();
+    const note = sheetId === state.sheetId ? undefined : sheetNames.nameOf(sheetId) ?? undefined;
+    const since = performance.now();
+    seen = await openTray(elements.moreButton, "more", { ...page, back: undefined, note })
+      && performance.now() - since >= DIALOG_INPUT_GUARD_MS;
+  }
 }
 
 /**
  * Makes a link; a link of the same kind that was there before stops working.
- * null: the list was closed, or the page locked, before anything was changed.
+ * null: its page was closed or left, or locked, before anything was changed.
  */
-async function publishLink(sheetId: string, mode: ShareMode): Promise<string | null> {
+async function publishLink(sheetId: string, mode: ShareMode, awaited: () => boolean): Promise<{ url: string } | null> {
   const { unlocked: vault, sessionGeneration: generation } = state;
-  const wanted = (): boolean => generation === state.sessionGeneration && tray.isOpen;
+  const wanted = (): boolean => generation === state.sessionGeneration && awaited();
+  if (!wanted()) return null;
   if (!vault) throw new Error("locked");
   const root = await deriveSheetRoot(vault.vaultKey, vault.accountId, sheetId, vault.keyVersion);
   let link: Awaited<ReturnType<typeof prepareShareURL>>;
@@ -3496,8 +3782,11 @@ async function publishLink(sheetId: string, mode: ShareMode): Promise<string | n
     const saved = state.sync ? await saveForStep(state.sync) : false;
     if (!wanted()) return null;
     if (!saved) throw new Error("not in sync");
-    const current = await readDocument(sheetId);
-    if (!wanted()) return null;
+    const current = await readDocument(sheetId).catch((error: unknown) => {
+      if (wanted()) throw error;
+      return null;
+    });
+    if (!current || !wanted()) return null;
     if (!state.bridge || current.data.accountId !== vault.accountId) throw new Error("not this account's sheet");
     const confirmed = await state.bridge.decryptDocument(current.data);
     if (referencedMediaIds(confirmed).join(",") !== current.data.referencedMediaIds.join(",")) {
@@ -3509,7 +3798,7 @@ async function publishLink(sheetId: string, mode: ShareMode): Promise<string | n
   if (!wanted()) return null;
   await api.publishShare(sheetId, mode, { id: link.id, publicKey: link.publicKey }, etag);
   if (mode === "edit" && state.unlocked === vault) sheetNames.change(sheetId, { hasRecovery: true });
-  return link.url;
+  return link;
 }
 
 declare global {

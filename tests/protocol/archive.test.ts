@@ -262,6 +262,18 @@ describe("what a list needs of a sheet (spec §21)", () => {
     expect(describeDocument(sheet("\u200b\u2060"))).toEqual({ preview: "", hasMedia: false, blank: false });
   });
 
+  it("spec: the cut keeps something to see, however many invisible signs stand before it", () => {
+    const line = `${"\u200b".repeat(MAX_ARCHIVE_PREVIEW_CHARS)} 読みたい本`;
+    expect(describeDocument(sheet(line)).preview).toBe("読みたい本");
+    // By whole characters, also here: no half of a sign outside the BMP.
+    const books = `\u2060${"📚".repeat(MAX_ARCHIVE_PREVIEW_CHARS + 1)}`;
+    expect(describeDocument(sheet(books)).preview).toBe("📚".repeat(MAX_ARCHIVE_PREVIEW_CHARS));
+    expect(describeDocument(sheet("👨\u200d👩\u200d👧 の\u200b写真\r\u200b2枚")).preview).toBe("👨\u200d👩\u200d👧 の\u200b写真\r\u200b2枚");
+    // What a backup keeps is what it always kept.
+    expect(buildArchiveMeta(sheet(line), 0).preview).toBe("\u200b".repeat(MAX_ARCHIVE_PREVIEW_CHARS));
+    expect(buildArchiveMeta(sheet("\u200b\n読みたい本"), 0).preview).toBe("\u200b");
+  });
+
   it("spec: a sheet with only a space or a line break is not a blank one", () => {
     expect(describeDocument(sheet(" ")).blank).toBe(false);
     expect(describeDocument(sheet("\n")).blank).toBe(false);

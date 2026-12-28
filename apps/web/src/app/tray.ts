@@ -91,7 +91,7 @@ const SAME_SPOT_PX = 24;
 export class Tray {
   private request: OpenRequest | null = null;
   private page: TrayPage | null = null;
-  private finish: (() => void) | null = null;
+  private finish: ((closed: boolean) => void) | null = null;
   private readonly rows = new Map<string, { element: HTMLElement; row: TrayRow }>();
   /** When the page on show came up, and where the tap was that asked for it. */
   private step = { at: Number.NEGATIVE_INFINITY, x: 0, y: 0 };
@@ -137,8 +137,8 @@ export class Tray {
     return this.page?.id ?? null;
   }
 
-  /** Resolves when it is closed, whatever happened in it. */
-  open(request: OpenRequest): Promise<void> {
+  /** Resolves when it is closed, whatever happened in it; with false when it was `cut`. */
+  open(request: OpenRequest): Promise<boolean> {
     return new Promise((resolve) => {
       this.finish = resolve;
       this.request = request;
@@ -154,14 +154,14 @@ export class Tray {
 
   /** `leaving`: something else takes over, and the focus with it. */
   close(leaving = false): void {
-    const request = this.end();
+    const request = this.end(true);
     if (request && !leaving) request.restoreFocus();
   }
 
   /** The session is over: gone at once, with everything in it. */
   cut(): void {
     this.dialog.classList.add("is-cut");
-    this.end();
+    this.end(false);
     this.clear();
   }
 
@@ -174,13 +174,17 @@ export class Tray {
     this.placeFocus(page);
   }
 
-  /** A step that needs the network: it opens at once, with bars where the rows will stand. */
-  async load(frame: TrayPage, make: () => Promise<TrayPage>): Promise<void> {
+  /**
+   * A step that needs the network: it opens at once, with bars where the rows
+   * will stand. `awaited`: whether this very page still stands there. Once it
+   * was closed or left, that is over for good, whatever is opened later.
+   */
+  async load(frame: TrayPage, make: (awaited: () => boolean) => Promise<TrayPage>): Promise<void> {
     const waiting: TrayPage = { ...frame, list: frame.list ?? [1, 2, 3].map(() => ({ label: null })) };
     this.show(waiting);
     let next: TrayPage;
     try {
-      next = await make();
+      next = await make(() => this.page === waiting);
     } catch {
       next = {
         ...frame,
@@ -230,14 +234,14 @@ export class Tray {
     return performance.now() < since + SECOND_TAP_MS;
   }
 
-  private end(): OpenRequest | null {
+  private end(closed: boolean): OpenRequest | null {
     const { request, finish } = this;
     this.request = this.page = this.finish = this.placed = null;
     if (request?.from.hasAttribute("aria-expanded")) request.from.setAttribute("aria-expanded", "false");
     if (this.dialog.open) this.dialog.close();
     // Nothing shown in it outlives it; the way out takes 200 ms.
     window.setTimeout(() => { if (!this.request) this.clear(); }, 260);
-    finish?.();
+    finish?.(closed);
     return request;
   }
 

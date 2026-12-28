@@ -3,7 +3,8 @@
  *
  * The clips are generated and hold plain colours: ORANGE is upright and
  * orange for a second, then blue; TALL is upright too, and higher than the
- * frame that stands in for it; LATE is black for 0.6 seconds, then green.
+ * frame that stands in for it; LATE is black for 0.6 seconds, then green. FAR
+ * is orange, and its pictures are more than one encrypted chunk behind its index.
  */
 
 import { expect, test } from "@playwright/test";
@@ -17,7 +18,19 @@ import { addSheet, closeTray, openMore, row, selectSheet, tray } from "./helpers
 const ORANGE = { name: "orange.webm", mimeType: "video/webm", buffer: Buffer.from("GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAmvEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHWTbuMU6uEElTDZ1OsggEcTbuMU6uEHFO7a1Osggk67AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsCrXsYMPQkBNgIxMYXZmNjEuMS4xMDBXQYxMYXZmNjEuMS4xMDBEiYhAt3AAAAAAABZUrmvBrgEAAAAAAAA414EBc8WIf+dQbUxDcW+cgQAitZyDdW5kiIEAhoVWX1ZQOIOBASPjg4QF9eEA4ImwgVq6gaCagQISVMNn+nNzn2PAgGfImUWjh0VOQ09ERVJEh4xMYXZmNjEuMS4xMDBzc9VjwItjxYh/51BtTENxb2fIoEWjh0VOQ09ERVJEh5NMYXZjNjEuMy4xMDAgbGlidnB4Z8ihRaOIRFVSQVRJT05Eh5MwMDowMDowNi4wMDAwMDAwMDAAH0O2dUam54EAo9eBAACAMAYAnQEqWgCgAABHCIWFiIWEiAICAnWqA/gD+gIGypPghqqTXcQ6qk13EOqpNdxDqqTXcQ6qk13EGAD+8oh//yg/CMQbf/KEP/31So0SC//vmwCjmIEAZAARAgABEBAAGAAYWC/0AAiFa2AAAKOYgQDIABECAAEQEAAYABhYL/QACIVrYAAAo5iBASwAEQIAARAQABgAGFgv9AAIhWtgAACjmIEBkAARAgABEBAAGAAYWC/0AAiFa2AAAKOYgQH0ABECAAEQEAAYABhYL/QACIVrYAAAo5iBAlgAEQIAARAQABgAGFgv9AAIhWtgAACjl4ECvADxAQABEBAUYABhYL/QACIVrYAAo5iBAyAAEQIAARAQABgAGFgv9AAIhWtgAACjmIEDhAARAgABEBAAGAAYWC/0AAiFa2AAAKPXgQPogDAGAJ0BKloAoAAARwiFhYiFhIgCAgJ1qgP4A/oCBsqT4Iaqk13EOqpNdxDqqTXcQ6qk13EOqpNdxBgA/v42Jf/2J9k2ajX/2J//+a53IRG/80GAo5iBBEwAEQIAARAQABgAGFgv9AAIhWtgAACjmIEEsAARAgABEBAAGAAYWC/0AAiFa2AAAKOYgQUUABECAAEQEAAYABhYL/QACIVrYAAAo5iBBXgAEQIAARAQABgAGFgv9AAIhWtgAACjmIEF3AARAgABEBAAGAAYWC/0AAiFa2AAAKOYgQZAABECAAEQEAAYABhYL/QACIVrYAAAo5eBBqQA8QEAARAQFGAAYWC/0AAiFa2AAKOYgQcIABECAAEQEAAYABhYL/QACIVrYAAAo5iBB2wAEQIAARAQABgAGFgv9AAIhWtgAACj14EH0IAwBgCdASpaAKAAAEcIhYWIhYSIAgICdaoD+AP6AgbKk+CGqpNdxDqqTXcQ6qk13EOqpNdxDqqTXcQYAP7+NiX/9ifZNmo1/9if//mudyERv/NBgKOYgQg0ABECAAEQEAAYABhYL/QACIVrYAAAo5iBCJgAEQIAARAQABgAGFgv9AAIhWtgAACjmIEI/AARAgABEBAAGAAYWC/0AAiFa2AAAKOYgQlgABECAAEQEAAYABhYL/QACIVrYAAAo5iBCcQAEQIAARAQABgAGFgv9AAIhWtgAACjmIEKKAARAgABEBAAGAAYWC/0AAiFa2AAAKOXgQqMAPEBAAEQEBRgAGFgv9AAIhWtgACjmIEK8AARAgABEBAAGAAYWC/0AAiFa2AAAKOYgQtUABECAAEQEAAYABhYL/QACIVrYAAAo9eBC7iAMAYAnQEqWgCgAABHCIWFiIWEiAICAnWqA/gD+gIGypPghqqTXcQ6qk13EOqpNdxDqqTXcQ6qk13EGAD+/jYl//Yn2TZqNf/Yn//5rnchEb/zQYCjmIEMHAARAgABEBAAGAAYWC/0AAiFa2AAAKOYgQyAABECAAEQEAAYABhYL/QACIVrYAAAo5iBDOQAEQIAARAQABgAGFgv9AAIhWtgAACjmIENSAARAgABEBAAGAAYWC/0AAiFa2AAAKOYgQ2sABECAAEQEAAYABhYL/QACIVrYAAAo5iBDhAAEQIAARAQABgAGFgv9AAIhWtgAACjl4EOdADxAQABEBAUYABhYL/QACIVrYAAo5iBDtgAEQIAARAQABgAGFgv9AAIhWtgAACjmIEPPAARAgABEBAAGAAYWC/0AAiFa2AAAKPXgQ+ggDAGAJ0BKloAoAAARwiFhYiFhIgCAgJ1qgP4A/oCBsqT4Iaqk13EOqpNdxDqqTXcQ6qk13EOqpNdxBgA/v42Jf/2J9k2ajX/2J//+a53IRG/80GAo5iBEAQAEQIAARAQABgAGFgv9AAIhWtgAACjmIEQaAARAgABEBAAGAAYWC/0AAiFa2AAAKOYgRDMABECAAEQEAAYABhYL/QACIVrYAAAo5iBETAAEQIAARAQABgAGFgv9AAIhWtgAACjmIERlAARAgABEBAAGAAYWC/0AAiFa2AAAKOYgRH4ABECAAEQEAAYABhYL/QACIVrYAAAo5eBElwA8QEAARAQFGAAYWC/0AAiFa2AAKOYgRLAABECAAEQEAAYABhYL/QACIVrYAAAo5iBEyQAEQIAARAQABgAGFgv9AAIhWtgAACj14ETiIAwBgCdASpaAKAAAEcIhYWIhYSIAgICdaoD+AP6AgbKk+CGqpNdxDqqTXcQ6qk13EOqpNdxDqqTXcQYAP7+NiX/9ifZNmo1/9if//mudyERv/NBgB9DtnVA7eeCE+yjmIEAAAARAgABEBAAGAAYWC/0AAiFa2AAAKOYgQBkABECAAEQEAAYABhYL/QACIVrYAAAo5iBAMgAEQIAARAQABgAGFgv9AAIhWtgAACjmIEBLAARAgABEBAAGAAYWC/0AAiFa2AAAKOYgQGQABECAAEQEAAYABhYL/QACIVrYAAAo5iBAfQAEQIAARAQABgAGFgv9AAIhWtgAACjl4ECWADxAQABEBAUYABhYL/QACIVrYAAo5iBArwAEQIAARAQABgAGFgv9AAIhWtgAACjmIEDIAARAgABEBAAGAAYWC/0AAiFa2AAABxTu2vwu4+zgQC3iveBAfGCAZvwgQO7kbOCA+i3i/eBAfGCAZvwggFFu5GzggfQt4v3gQHxggGb8IICh7uRs4ILuLeL94EB8YIBm/CCA8m7kbOCD6C3i/eBAfGCAZvwggULu5GzghOIt4v3gQHxggGb8IIGTQ==", "base64") };
 const LATE = { name: "late.webm", mimeType: "video/webm", buffer: Buffer.from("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", "base64") };
 const TALL = { name: "tall.webm", mimeType: "video/webm", buffer: Buffer.from("GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAWVEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHGTbuMU6uEElTDZ1OsggEOTbuMU6uEHFO7a1OsggVs7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmoCrXsYMPQkBNgIRMYXZmV0GETGF2ZkSJiECJAAAAAAAAFlSua8OuAQAAAAAAADrXgQFzxYgAAAAAAAAAAZyBACK1nIN1bmSIgQCGhVZfVlA4g4EBI+ODhAvrwgDgi7CCAWi6ggKAmoECElTDZ9Bzc81jwItjxYgAAAAAAAAAAWfImEWjh0VOQ09ERVJEh4tMYXZjIGxpYnZweGfIoUWjiERVUkFUSU9ORIeTMDA6MDA6MDAuODAwMDAwMDAwAB9DtnVEA+eBAKNBx4EAAIAwNACdASpoAYACAEcIhYWIhYSIAgICdaoD+AP6Aga2pPcGgWSfa9ubJzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7JzeA/vKIf/8oPwjEG3/yhD/99UqNEgv/75sAo7SBAMgAkQUABRCwABgAGFgv9Bf6BgYL/QMACIAEB4c/W4vE0eDMVFEYc/W4vE0eDMVFEQAAo0HHgQGQgDA0AJ0BKmgBgAIARwiFhYiFhIgCAgJ1qgP4A/oCBrak9waBZJ9r25snOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnN4D+8oh//yg/CMQbf/KEP/31So0SC//vmwCjtIECWACRBQABEBAAGAAYWC/0F/oGBgv9AwAIgAQHhz9bi8TR4MxUURhz9bi8TR4MxUURAAAcU7trpLuPs4EAt4r3gQHxggFj8IEDu5GzggGQt4v3gQHxggFj8IICAw==", "base64") };
+const FAR = { name: "far.mp4", mimeType: "video/mp4", buffer: apart(Buffer.from("AAAAHGZ0eXBpc29tAAACAGlzb21pc28ybXA0MQAAAzptb292AAAAbG12aGQAAAAAAAAAAAAAAAAAAAPoAAAH0AABAAABAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAAACZXRyYWsAAABcdGtoZAAAAAMAAAAAAAAAAAAAAAEAAAAAAAAH0AAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAoAAAAFoAAAAAACRlZHRzAAAAHGVsc3QAAAAAAAAAAQAAB9AAAAAAAAEAAAAAAd1tZGlhAAAAIG1kaGQAAAAAAAAAAAAAAAAAACgAAABQAFXEAAAAAAAtaGRscgAAAAAAAAAAdmlkZQAAAAAAAAAAAAAAAFZpZGVvSGFuZGxlcgAAAAGIbWluZgAAABR2bWhkAAAAAQAAAAAAAAAAAAAAJGRpbmYAAAAcZHJlZgAAAAAAAAABAAAADHVybCAAAAABAAABSHN0YmwAAACoc3RzZAAAAAAAAAABAAAAmHZwMDkAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAoABaAEgAAABIAAAAAAAAAAEXTGF2YzYxLjMuMTAwIGxpYnZweC12cDkAAAAAAAAAAAAY//8AAAAUdnBjQwEAAAAACoICAgIAAAAAAApmaWVsAQAAAAAQcGFzcAAAAAEAAAABAAAAFGJ0cnQAAAAAAAADDAAAAwwAAAAYc3R0cwAAAAAAAAABAAAACgAACAAAAAAUc3RzcwAAAAAAAAABAAAAAQAAABxzdHNjAAAAAAAAAAEAAAABAAAACgAAAAEAAAA8c3RzegAAAAAAAAAAAAAACgAAACoAAAARAAAAEQAAABEAAAARAAAAEQAAABEAAAARAAAAEQAAABEAAAAUc3RjbwAAAAAAAAABAAADZgAAAGF1ZHRhAAAAWW1ldGEAAAAAAAAAIWhkbHIAAAAAAAAAAG1kaXJhcHBsAAAAAAAAAAAAAAAALGlsc3QAAAAkqXRvbwAAABxkYXRhAAAAAQAAAABMYXZmNjEuMS4xMDAAAAAIZnJlZQAAAMttZGF0gkmDQgAJ8AWWADgkHBlOAAAwYAAAJc3voAAR////mfT////rpCSVGp8AhgBAkhwAXgAAAyAAAFn5huCGAECSHABdAAADIAAAWfmG4IYAQJIcAF4AAAMgAABZ+YbghgBAkhwAW8AAAyAAAFn5huCGAECSHABeAAADIAAAWfmG4IYAQJIcAF0AAAMgAABZ+YbghgBAkhwAXgAAAyAAAFn5huCGAECSHABZgAADIAAAWfmG4IYAQJIcAF4AAAMgAABZ+Ybg", "base64"), 1_200_000) };
 const BROKEN = { name: "broken.mp4", mimeType: "video/mp4", buffer: Buffer.alloc(4096, 7) };
+
+/** Puts `bytes` of nothing between the index and the pictures of an MP4 that has one chunk of samples. */
+function apart(film: Buffer, bytes: number): Buffer<ArrayBuffer> {
+  const index = Buffer.from(film.subarray(0, film.indexOf("mdat") - 4));
+  const first = index.indexOf("stco") + 12;
+  index.writeUInt32BE(index.readUInt32BE(first) + bytes, first);
+  const gap = Buffer.alloc(bytes);
+  gap.writeUInt32BE(bytes);
+  gap.write("free", 4);
+  return Buffer.concat([index, gap, film.subarray(index.length)]);
+}
 
 const editor = (page: Page) => page.locator("#editor-host .ProseMirror");
 const video = (page: Page) => page.locator("#editor-host video");
@@ -283,6 +296,23 @@ test("spec: 一度読めなかった動画も、何もしなくても絵を見�
   expect(await page.evaluate(() => window.stills.asked)).toBeGreaterThan(2);
 });
 
+test("spec: 索引を読めたあとで回線が切れた動画も、回線が戻れば絵を見せる", async ({ page, context }) => {
+  await register(page);
+  await attach(page, FAR);
+  await expect.poll(() => picture(page), { timeout: 30_000 }).toBe("orange");
+  let lost = true;
+  await context.route("**/api/v1/media/*/cipher", (route) =>
+    lost && !route.request().headers().range?.startsWith("bytes=0-") ? route.abort("connectionreset") : route.continue());
+  await watchStills(page);
+  await page.reload();
+  // Each attempt asks for the index in three steps; only a file that was read may be given up after two.
+  await expect.poll(() => page.evaluate(() => window.stills.asked), { timeout: 60_000 }).toBeGreaterThan(6);
+  expect(await picture(page)).toBe("");
+  lost = false;
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect.poll(() => picture(page), { timeout: 30_000 }).toBe("orange");
+});
+
 test("spec: 動画の再生中は他の動画の絵を取りに行かず、止めると続ける", async ({ page }) => {
   await register(page);
   await attach(page, ORANGE);
@@ -435,5 +465,54 @@ test("spec: 追加シートの共有ページと過去のバックアップで�
     } finally {
       await reader.close();
     }
+  }
+});
+
+/**
+ * What the worker of an older version comes to on a shared page: it takes the
+ * handshake, and then cannot sign for the files, as the key has another form.
+ */
+const OLDER_WORKER = `
+  addEventListener("install", () => skipWaiting());
+  addEventListener("activate", (event) => event.waitUntil(clients.claim()));
+  addEventListener("message", ({ data, ports }) => {
+    if (/handshake|update/.test(data.type)) ports[0].postMessage({ type: "txt-ready", sessionGeneration: data.sessionGeneration });
+  });
+  addEventListener("fetch", (event) => {
+    if (new URL(event.request.url).pathname.startsWith("/_local/media/")) {
+      event.respondWith(new Response(new ReadableStream({ pull(stream) { stream.error(new Error("no key")); } })));
+    }
+  });
+`;
+
+test("spec: 前の版のService Workerが残る共有ページでも、交代すれば再読み込みなしで動画が戻る", async ({ page, browser }) => {
+  await register(page);
+  await addSheet(page);
+  await attach(page, ORANGE);
+  await openMore(page);
+  await row(page, "このシートを共有").click();
+  await row(page, "閲覧用リンクを作成").click();
+  const url = await tray(page).getByRole("textbox", { name: "共有リンク" }).inputValue();
+  const reader = await browser.newContext({ locale: "ja-JP" });
+  try {
+    await reader.route("**/sw.js", (route) => route.fulfill({ contentType: "text/javascript", body: OLDER_WORKER }));
+    const view = await reader.newPage();
+    await view.goto(url);
+    const play = () => video(view).evaluate((node: HTMLVideoElement) => {
+      node.muted = true;
+      return node.play().then(() => "playing", (error: Error) => error.name);
+    });
+    await expect(video(view)).toHaveAttribute("src", /_local/);
+    expect(await play()).toBe("NotSupportedError");
+    await view.waitForTimeout(3000); // attempts at the picture fail as well
+    expect(await picture(view)).toBe("");
+
+    // The release. A browser looks for a new worker by itself, after every navigation.
+    await reader.unroute("**/sw.js");
+    await view.evaluate(async () => { await (await navigator.serviceWorker.ready).update(); });
+    await expect.poll(() => picture(view), { timeout: 30_000 }).toBe("orange");
+    expect(await play()).toBe("playing");
+  } finally {
+    await reader.close();
   }
 });

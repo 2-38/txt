@@ -26,6 +26,7 @@ export interface SheetEntry {
 /** Opens sheets off the main thread, one after the other; holds a key until it is closed. */
 export interface SheetReader {
   describe(data: DocumentResponse): Promise<SheetContent>;
+  /** What is still being opened fails. */
   close(): void;
 }
 
@@ -76,7 +77,8 @@ export class SheetNames {
   listing: Promise<void> = Promise.resolve();
   private askedAt = Number.NEGATIVE_INFINITY;
   private readonly waiting = new Set<() => void>();
-  private reader: SheetReader | null = null;
+  /** Every reader that is open: a key is in each of them. */
+  private readonly readers = new Set<SheetReader>();
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(private readonly options: SheetNamesOptions) {}
@@ -97,9 +99,9 @@ export class SheetNames {
     this.shared.clear();
     this.pass = null;
     this.askedAt = Number.NEGATIVE_INFINITY;
-    this.reader?.close();
-    this.reader = null;
+    for (const reader of [...this.readers]) this.closeReader(reader);
     clearTimeout(this.retryTimer);
+    for (const done of [...this.waiting]) done(); // no name will arrive any more
   }
 
   entry(id: string | undefined): SheetEntry | undefined {
@@ -215,18 +217,28 @@ export class SheetNames {
       if (epoch !== this.epoch) return undefined;
       if (modes.length > 0) this.shared.add(id);
       if (!entry || entry.hidden || entry.hasRecovery || modes.length > 0) return false;
-      const reader = this.options.openReader(vault);
+      const reader = this.openReader(vault);
       try {
         return (await reader.describe(owned(data, id, vault))).blank && epoch === this.epoch;
       } finally {
-        reader.close();
+        this.closeReader(reader);
       }
     } catch {
       return undefined;
     }
   }
 
-  /** Resolves with the next name that arrives, at the end of the pass, or after `ms`. */
+  private openReader(vault: UnlockedVault): SheetReader {
+    const reader = this.options.openReader(vault);
+    this.readers.add(reader);
+    return reader;
+  }
+
+  private closeReader(reader: SheetReader): void {
+    if (this.readers.delete(reader)) reader.close();
+  }
+
+  /** Resolves with the next name that arrives, at the end of the pass, at `wipe()`, or after `ms`. */
   private nextName(ms: number): Promise<void> {
     return new Promise((resolve) => {
       const timer = Number.isFinite(ms) ? setTimeout(() => done(), ms) : undefined;
@@ -252,8 +264,7 @@ export class SheetNames {
       .sort((a, b) => Number(a.hidden) - Number(b.hidden));
     if (wanted.length === 0) return;
 
-    const reader = this.options.openReader(vault);
-    this.reader = reader;
+    const reader = this.openReader(vault);
     const readOn = async (): Promise<void> => {
       for (let next = wanted.shift(); next && epoch === this.epoch; next = wanted.shift()) {
         await this.read(next.id, reader, vault, epoch);
@@ -262,8 +273,7 @@ export class SheetNames {
     try {
       await Promise.all(Array.from({ length: AT_ONCE }, readOn));
     } finally {
-      reader.close();
-      if (this.reader === reader) this.reader = null;
+      this.closeReader(reader);
     }
   }
 

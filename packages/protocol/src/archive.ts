@@ -79,13 +79,13 @@ export function extractPlainText(doc: DocumentModel): string {
   return parts.join("\n");
 }
 
-/** The first line that `counts`, trimmed and cut; "" when there is none. */
-function firstLine(doc: DocumentModel, counts: (line: string) => boolean): string {
+/** What `take` keeps of the first line of which it keeps anything, cut; "" when there is none. */
+function firstLine(doc: DocumentModel, take: (line: string) => string): string {
   for (const block of doc.blocks) {
     if (block.type === "media") continue;
     for (const line of block.text.split("\n")) {
-      const trimmed = line.trim();
-      if (counts(trimmed)) return Array.from(trimmed).slice(0, MAX_ARCHIVE_PREVIEW_CHARS).join("");
+      const kept = take(line.trim());
+      if (kept) return Array.from(kept).slice(0, MAX_ARCHIVE_PREVIEW_CHARS).join("");
     }
   }
   return "";
@@ -107,7 +107,7 @@ export function buildArchiveMeta(doc: DocumentModel, archivedAt: number): Archiv
   return {
     schemaVersion: ARCHIVE_META_SCHEMA_VERSION,
     archivedAt,
-    preview: firstLine(doc, (line) => line.length > 0),
+    preview: firstLine(doc, (line) => line),
     charCount,
     mediaCount,
     label: null,
@@ -123,12 +123,15 @@ export interface SheetContent {
   blank: boolean;
 }
 
-/** Zero-width spaces, joiners and the like alone are no name. */
-const VISIBLE = /[^\s\p{Default_Ignorable_Code_Point}]/u;
+/**
+ * Zero-width spaces, joiners and the like alone are no name, so a name begins
+ * at the first thing to see: the cut could otherwise leave only what is not.
+ */
+const FROM_VISIBLE = /[^\s\p{Default_Ignorable_Code_Point}].*/su;
 
 export function describeDocument(doc: DocumentModel): SheetContent {
   return {
-    preview: firstLine(doc, (line) => VISIBLE.test(line)),
+    preview: firstLine(doc, (line) => FROM_VISIBLE.exec(line)?.[0] ?? ""),
     hasMedia: doc.blocks.some((block) => block.type === "media"),
     blank: isEmptyDocumentModel(doc),
   };

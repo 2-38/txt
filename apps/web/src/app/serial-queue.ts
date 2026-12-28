@@ -71,9 +71,13 @@ export class SerialQueue {
     return this.waiting.length > 0;
   }
 
+  get isIdle(): boolean {
+    return !this.busy && this.waiting.length === 0;
+  }
+
   /** Resolves once nothing is running or waiting (at once, if so already). */
   whenIdle(): Promise<void> {
-    if (!this.busy && this.waiting.length === 0) return Promise.resolve();
+    if (this.isIdle) return Promise.resolve();
     return new Promise((resolve) => { this.idleWaiters.push(resolve); });
   }
 

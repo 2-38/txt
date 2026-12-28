@@ -855,9 +855,13 @@ test("spec: 競合の問いは開いた一覧の後に出て、入力中のEnter
 
   // This tab stops hearing about newer copies (its conditional reads fail on
   // the network), so its next save meets the other tab's copy as a conflict.
-  await page.route("**/api/v1/document", (route) => {
+  // That save may leave with the first key; it arrives when the list is open.
+  let listIsOpen!: () => void;
+  const listOpened = new Promise<void>((resolve) => { listIsOpen = resolve; });
+  await page.route("**/api/v1/document", async (route) => {
     const request = route.request();
     if (request.method() === "GET" && request.headers()["if-none-match"]) return route.abort();
+    if (request.method() === "PUT") await listOpened;
     return route.continue();
   });
   const second = await page.context().newPage();
@@ -888,6 +892,7 @@ test("spec: 競合の問いは開いた一覧の後に出て、入力中のEnter
   const refused = page.waitForResponse((response) => response.url().endsWith("/api/v1/document") && response.status() === 412);
   await page.keyboard.type("X");
   await openMore(page);
+  listIsOpen();
   await refused;
   await page.waitForTimeout(500);
   const dialog = page.locator("#dialog");
@@ -907,9 +912,24 @@ test("spec: 競合の問いは開いた一覧の後に出て、入力中のEnter
   // Both copies as they read, not as they are stored.
   await expect(dialog.locator("pre")).toHaveText(["A1X", "B:A1"]);
 
-  // The new key arrives. The question stays where it is, with its buttons.
+  // The new key arrives. Its question is built and put in the queue in one
+  // step; until its turn it is not on the page, so it is caught at its making.
+  await page.evaluate(() => {
+    const made: HTMLElement[] = [];
+    const create = document.createElement.bind(document) as (tag: string) => HTMLElement;
+    document.createElement = ((tag: string) => {
+      const node = create(tag);
+      if (tag === "pre") made.push(node);
+      return node;
+    }) as typeof document.createElement;
+    Object.assign(window, { keyIsWaiting: () => made.some((node) => node.className === "recovery-key" && node.textContent) });
+  });
+  const keyArrived = page.waitForResponse((response) => response.url().endsWith("/api/v1/recovery") && response.status() === 200);
   releaseKey();
-  await page.waitForTimeout(1000);
+  await keyArrived;
+  await page.waitForFunction(() => (window as unknown as { keyIsWaiting: () => boolean }).keyIsWaiting());
+  // The question stays where it is, with its buttons.
+  await page.waitForTimeout(500);
   await expect(dialog).toContainText("競合しています");
   await expect(dialog).not.toContainText("復旧キー");
   await dialog.getByRole("button", { name: "編集して保存" }).click();

@@ -127,17 +127,18 @@ export async function loadDraft(options: {
   documentId: string;
   keyVersion: number;
   sceneId?: string;
-  sharedFallback?: boolean;
+  /** Without a draft of its own, this tab takes the latest one whose scene begins like this. */
+  fallback?: string;
 }): Promise<{ sceneId: string; documentJson: string; baseEtag: string | null; mutationId: string | null; savedAt: number; provisional: boolean } | null> {
   const database = await openDatabase();
   const sceneId = options.sceneId ?? tabId();
   let record = await tx<DraftRecord | undefined>(database, "readonly", (store) =>
     store.get([options.accountId, options.documentId, sceneId]),
   );
-  if (!record && options.sharedFallback) {
+  if (!record && options.fallback) {
     const scope = IDBKeyRange.bound(
-      [options.accountId, options.documentId, "shared:"],
-      [options.accountId, options.documentId, "shared:\uffff"],
+      [options.accountId, options.documentId, options.fallback],
+      [options.accountId, options.documentId, `${options.fallback}\uffff`],
     );
     const candidates = await tx<DraftRecord[]>(database, "readonly", (store) => store.getAll(scope));
     record = candidates.sort((a, b) => b.savedAt - a.savedAt)[0];

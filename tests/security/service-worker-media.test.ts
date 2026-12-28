@@ -737,6 +737,64 @@ describe("spec: the picture a video shows before it is played", () => {
     expect(fetchCipher).toHaveBeenCalledOnce();
   });
 
+  describe("tells the page, which only sees a player without a picture, what of the file has not arrived", () => {
+    const ask = async (index: number) => (await request(`bytes=${index * CHUNK}-${index * CHUNK}`, still)).arrayBuffer();
+    const missing = (mediaId = MEDIA): unknown => {
+      let answer: unknown;
+      message({ type: "txt-still-done", mediaId, playing: false }, CLIENT, (data) => { answer = data; });
+      expect(answer).toMatchObject({ type: "txt-still-read" });
+      return (answer as { missing?: string }).missing;
+    };
+
+    it("nothing, when all of it was read", async () => {
+      await ask(0);
+      expect(missing()).toBeUndefined();
+    });
+
+    it("a chunk the line has lost, until it arrives after all", async () => {
+      await ask(0);
+      fetchCipher.mockRejectedValueOnce(new TypeError("offline"));
+      await expect(ask(5)).rejects.toThrow();
+      expect(missing()).toBe("failed");
+      // What the attempt before has missed is not held against the next one.
+      await ask(0);
+      expect(missing()).toBeUndefined();
+      fetchCipher.mockRejectedValueOnce(new TypeError("offline"));
+      await expect(ask(5)).rejects.toThrow();
+      await ask(5);
+      expect(missing()).toBeUndefined();
+    });
+
+    it("a chunk that is still on its way", async () => {
+      await ask(0);
+      fetchCipher.mockImplementationOnce(() => new Promise(() => {}));
+      const slow = ask(5);
+      slow.catch(() => undefined);
+      await vi.waitFor(() => expect(fetchCipher).toHaveBeenCalledTimes(2));
+      expect(missing()).toBe("arriving");
+      await expect(slow).rejects.toThrow();
+    });
+
+    it("nothing, when the file itself is forged or asks for too much", async () => {
+      const forged = await encryptedChunk(0);
+      forged[0]! ^= 1;
+      fetchCipher.mockImplementationOnce(async () => new Response(forged as BodyInit, { status: 206, headers: cipherHeaders(0) }));
+      await expect(ask(0)).rejects.toThrow();
+      expect(missing()).toBeUndefined();
+      for (let index = 2; index < 18; index += 2) await ask(index);
+      await expect(ask(18)).rejects.toThrow();
+      expect(missing()).toBeUndefined();
+    });
+
+    it("all of it, when the worker has lost its keys meanwhile", async () => {
+      await ask(0);
+      handshake();
+      expect(missing()).toBe("failed");
+      message({ type: "txt-lock" });
+      expect(missing()).toBe("failed");
+    });
+  });
+
   it("drops the chunks of a file that has left the page", async () => {
     await (await request("bytes=0-0", still)).arrayBuffer();
     message({ type: "txt-media-update", sessionGeneration: 1, media: {} });

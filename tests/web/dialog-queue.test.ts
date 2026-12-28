@@ -38,7 +38,7 @@ const NAMES = [
   "dialogToken", "dialogQueue", "releaseOpenDialog", "lastDialogAnswerAt", "showDialog", "openDialog", "abandonDialogs",
   "clearDialogContent", "textParagraph", "askConflict", "preparing", "prepareOnce", "caretBefore", "openTray",
   "leaveTray", "tellFailure", "changeInTray", "manageSecurity", "rotationsAnnounced", "prefetchedArchives", "showMoreMenu",
-  "moreMenuPage", "lockNow", "showAccount", "rotateRecovery", "endSession", "deleteAccount", "confirmRecoveryKey",
+  "moreMenuPage", "sheetIsClear", "sendWhatIsLeft", "lockNow", "showAccount", "rotateRecovery", "endSession", "deleteAccount", "confirmRecoveryKey",
 ];
 /** In the app the moment in which a freshly opened dialog ignores input is longer; the tests need not wait that long. */
 const GUARD_MS = 60;
@@ -231,6 +231,7 @@ function harness(Queue: typeof SerialQueue = SerialQueue) {
     errorText: (error: Error) => error.message,
     pause: (ms: number) => new Promise((resolve) => setTimeout(resolve, ms)),
     SEND_MS: 4_000,
+    wordsSettle: null,
     buttonClass: () => "button",
     setToolButton: () => undefined,
     downloadText: () => undefined,

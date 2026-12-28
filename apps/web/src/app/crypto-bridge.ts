@@ -99,6 +99,7 @@ export class CryptoBridge {
     documentId: string;
     keyVersion: number;
   }): Promise<void> {
+    if (this.locked) throw new Error("locked"); // as in request(): nobody would answer
     // Each unlock replaces the previous pending promise: the worker answers
     // "unlocked" per message, so the waiter must be re-armed before sending.
     this.unlocked = new Promise((resolve, reject) => {

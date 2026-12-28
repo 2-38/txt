@@ -55,8 +55,8 @@ interface SessionKeys {
   lifetime: AbortController;
   /** Chunks fetched for pictures, decrypted or still arriving, oldest first. */
   stillChunks: Map<string, StillChunk>;
-  /** The picture being taken of a video: its open streams, and how many chunks they had fetched. */
-  stills: Map<string, { end: AbortController; fetched: number }>;
+  /** The picture being taken of a video: its open streams, how many chunks they had fetched, and those not here yet. */
+  stills: Map<string, { end: AbortController; fetched: number; missing: Map<number, "arriving" | "failed"> }>;
 }
 
 interface StillChunk {
@@ -140,7 +140,11 @@ self.addEventListener("message", (event) => {
   if (data?.type === "txt-still-done") {
     // The page has its picture, or needs the line for a film: read no further.
     const mediaId = String(data.mediaId);
-    session?.stills.get(mediaId)?.end.abort();
+    const still = session?.stills.get(mediaId);
+    // Only here is it known whether a file without a picture was read at all. Without a session it was not.
+    const missing = still ? [...still.missing.values()] : ["failed"];
+    event.ports[0]?.postMessage({ type: "txt-still-read", missing: missing.find((what) => what === "failed") ?? missing[0] });
+    still?.end.abort();
     session?.stills.delete(mediaId);
     // The film that is starting waits for the very chunk its picture had asked for.
     if (!data.playing) for (const [id, { load }] of session?.stillChunks ?? []) if (mediaOf(id) === mediaId) load.abort();
@@ -193,6 +197,7 @@ function dropStillChunk(owner: SessionKeys, chunkId: string): void {
 function fetchStillChunk(owner: SessionKeys, info: MediaInfo, mediaId: string, index: number): Promise<Uint8Array> {
   const still = owner.stills.get(mediaId)!;
   if (++still.fetched > STILL_LIMIT) throw new Error("picture out of reach");
+  if (!still.missing.has(index)) still.missing.set(index, "arriving");
   const chunkId = `${mediaId}/${index}`;
   const load = new AbortController();
   const stop = (): void => load.abort();
@@ -208,10 +213,13 @@ function fetchStillChunk(owner: SessionKeys, info: MediaInfo, mediaId: string, i
     owner.lifetime.signal.removeEventListener("abort", stop);
   });
   owner.stillChunks.set(chunkId, { bytes, load });
-  bytes.catch((error: unknown) => {
+  bytes.then(() => still.missing.delete(index), (error: unknown) => {
     // A chunk that arrived and is not genuine stays refused; the next attempt must not fetch it again.
     const forged = error instanceof DOMException && error.name === "OperationError";
-    if (!forged && owner.stillChunks.get(chunkId)?.bytes === bytes) owner.stillChunks.delete(chunkId);
+    if (!forged && owner.stillChunks.get(chunkId)?.bytes === bytes) {
+      owner.stillChunks.delete(chunkId);
+      still.missing.set(index, "failed");
+    } else still.missing.delete(index);
   });
   if (owner.stillChunks.size > STILL_CHUNKS) dropStillChunk(owner, owner.stillChunks.keys().next().value!);
   return bytes;
@@ -314,7 +322,7 @@ function streamPlainSlice(
   let active = true;
   let output: ReadableStreamDefaultController<Uint8Array>;
   const transfer = new AbortController();
-  if (still && !owner.stills.has(mediaId)) owner.stills.set(mediaId, { end: new AbortController(), fetched: 0 });
+  if (still && !owner.stills.has(mediaId)) owner.stills.set(mediaId, { end: new AbortController(), fetched: 0, missing: new Map() });
   const revoked = [owner.lifetime.signal, requestSignal, ...still ? [owner.stills.get(mediaId)!.end.signal] : []];
   const assertActive = (): void => {
     if (!active || sessions.get(clientId) !== owner || owner.generation !== generation ||

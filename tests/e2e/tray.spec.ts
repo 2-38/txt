@@ -327,6 +327,90 @@ test("spec: a switch turned twice in a moment ends where it was, on the server t
   });
 });
 
+test("spec: a switch turned back after 「整理」 was opened again ends as it is shown, on the server too", async ({ page }) => {
+  await register(page);
+  await addSheet(page);
+  await write(page, "読みたい本");
+  await addSheet(page);
+  await write(page, "買うもの");
+  const hidden = () => page.evaluate(async () => {
+    const { sheets } = await (await fetch("/api/v1/sheets")).json() as { sheets: Array<{ hidden: boolean }> };
+    return sheets.map((sheet) => sheet.hidden);
+  });
+  const slowFirst = async () => {
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    let first = true;
+    await page.route("**/api/v1/sheets/*", async (route) => {
+      if (route.request().method() === "PATCH" && first) {
+        first = false;
+        await released;
+      }
+      await route.fallback();
+    });
+    return release;
+  };
+  const book = tray(page).getByRole("switch", { name: "読みたい本" });
+  const back = tray(page).getByRole("button", { name: "戻る" });
+
+  let release = await slowFirst();
+  await openOrganize(page);
+  await book.click();
+  await expect(book).not.toBeChecked();
+  await back.click();
+  await expect(row(page, "読みたい本")).toHaveCount(0);
+  await closeTray(page);
+  // The list is asked for again: the server does not know of the change yet.
+  await openSheets(page);
+  await page.waitForTimeout(600);
+  await expect(row(page, "読みたい本")).toHaveCount(0);
+  await tray(page).getByRole("button", { name: "整理", exact: true }).click();
+  await expect(book).not.toBeChecked();
+  await book.click();
+  await expect(book).toBeChecked();
+  await page.waitForTimeout(500);
+  release();
+  await page.waitForTimeout(1_000);
+  await expect(book).toBeChecked();
+  expect(await hidden()).toEqual([false, false]);
+  await closeTray(page);
+
+  // Another sheet is opened in between: the last word is still sent.
+  release = await slowFirst();
+  await openOrganize(page);
+  await book.click();
+  await expect(book).not.toBeChecked();
+  await book.click();
+  await expect(book).toBeChecked();
+  await back.click();
+  await row(page, "メイン").click();
+  await expect(page.locator("#sheet-name")).toHaveText("メイン");
+  release();
+  await page.waitForTimeout(1_000);
+  expect(await hidden()).toEqual([false, false]);
+  await openSheets(page);
+  await expect(row(page, "読みたい本")).toBeVisible();
+});
+
+test("spec: 「再試行」 asks for the list again", async ({ page }) => {
+  await register(page);
+  await addSheet(page);
+  await write(page, "読みたい本");
+  await page.route("**/api/v1/sheets", (route) => route.abort("internetdisconnected"));
+  await page.reload();
+  await expect(editor(page)).toBeVisible();
+  await page.keyboard.press("Control+/");
+  const again = tray(page).getByRole("button", { name: "再試行" });
+  await expect(again).toBeVisible();
+  await page.waitForTimeout(450);
+  await again.click();
+  await expect(again).toBeVisible(); // still no connection
+  await page.unroute("**/api/v1/sheets");
+  await page.waitForTimeout(450);
+  await again.click();
+  await expect(row(page, "読みたい本")).toBeVisible({ timeout: 5_000 });
+});
+
 test("spec: a lock closes the list, and leaves no name in the page or in any storage", async ({ page }) => {
   await register(page);
   await addSheet(page);
