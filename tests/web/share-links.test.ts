@@ -2,6 +2,8 @@
  * Links to a sheet on their way to the server (spec §22): one after the
  * other, so that the link the owner is shown is the one that works.
  */
+import { inspect } from "node:util";
+
 import { describe, expect, it } from "vitest";
 
 import { ShareLinks } from "../../apps/web/src/app/share-links.ts";
@@ -80,5 +82,12 @@ describe("links on their way", () => {
     expect(links.works(SHEET, "edit", (await edit)!)).toBe(true);
     await expect(links.end(SHEET, ["edit"], async () => { throw new TypeError("offline"); })).rejects.toThrow("offline");
     expect(links.works(SHEET, "edit", (await edit)!)).toBe(true);
+  });
+
+  it("spec: no link is kept: the key of the sheet is in it, and this outlives a lock", async () => {
+    const links = new ShareLinks();
+    const made = await links.publish(SHEET, "read", async () => ({ url: "https://txt.example/sheet/1#share-v1=key" }));
+    expect(inspect(links, { depth: Infinity, showHidden: false })).not.toContain("share-v1");
+    expect(links.works(SHEET, "read", made!)).toBe(true);
   });
 });

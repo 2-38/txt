@@ -13,14 +13,19 @@ const kind = (sheetId: string, mode: ShareMode): string => `${sheetId}:${mode}`;
 
 export class ShareLinks {
   private readonly turns = new SerialQueue();
-  /** The last link of each kind that was made here. */
-  private readonly last = new Map<string, object>();
+  /** The last link of each kind that was made here, by its mark: the key of the sheet is in a link, and this outlives a lock. */
+  private readonly last = new Map<string, symbol>();
+  private readonly marks = new WeakMap<object, symbol>();
 
   /** `make` answers null when it was given up before anything was changed. */
   publish<Link extends object>(sheetId: string, mode: ShareMode, make: () => Promise<Link | null>): Promise<Link | null> {
     return this.turns.run(async () => {
       const link = await make();
-      if (link) this.last.set(kind(sheetId, mode), link);
+      if (link) {
+        const mark = Symbol();
+        this.marks.set(link, mark);
+        this.last.set(kind(sheetId, mode), mark);
+      }
       return link;
     });
   }
@@ -36,6 +41,7 @@ export class ShareLinks {
 
   /** Whether nothing done here has ended this link since. */
   works(sheetId: string, mode: ShareMode, link: object): boolean {
-    return this.last.get(kind(sheetId, mode)) === link;
+    const mark = this.marks.get(link);
+    return mark !== undefined && this.last.get(kind(sheetId, mode)) === mark;
   }
 }

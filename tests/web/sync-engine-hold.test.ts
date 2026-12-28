@@ -222,6 +222,49 @@ describe("words without a sheet", () => {
     next.engine.stop();
   });
 
+  it("spec: a second copy that could not be dropped at once goes when the sheet has stored or sent the words", async () => {
+    for (const later of ["stored", "sent"]) {
+      const h = start({ text: "" });
+      h.engine.hold(PLACE);
+      h.type("a new page");
+      await vi.advanceTimersByTimeAsync(300);
+      expect([...device.drafts]).toEqual([[WORDS, "a new page"]]);
+      device.failing = true;
+      h.server.down = later === "stored";
+      await h.engine.release();
+      expect([...device.drafts]).toEqual([[WORDS, "a new page"]]); // the only one there is
+      device.failing = later === "sent";
+      if (later === "stored") expect(await h.engine.persistDraftNow()).toBe(true);
+      else await vi.advanceTimersByTimeAsync(3_000);
+      await vi.advanceTimersByTimeAsync(0);
+      expect([...device.drafts.keys()], later).toEqual(later === "stored" ? [OWN] : []);
+      h.engine.stop();
+      device.drafts.clear();
+      device.failing = false;
+    }
+  });
+
+  it("spec: words typed after another tap on the plus are not dropped with the ones before them", async () => {
+    const h = start({ text: "" });
+    h.engine.hold(PLACE);
+    h.type("first");
+    await vi.advanceTimersByTimeAsync(300);
+    device.failing = true;
+    h.server.down = true;
+    await h.engine.release();
+    device.failing = false;
+    h.type("");
+    h.engine.hold(PLACE);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(device.drafts.has(WORDS)).toBe(false);
+    h.type("second");
+    await vi.advanceTimersByTimeAsync(300);
+    await h.engine.persistDraftNow();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(device.drafts.get(WORDS)).toBe("second");
+    h.engine.stop();
+  });
+
   it("spec: words that are safe on the server do not hold up the closing of the page, though this device could not store them", async () => {
     const h = start({ text: "" });
     h.engine.hold(PLACE);

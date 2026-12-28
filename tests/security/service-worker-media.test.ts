@@ -775,6 +775,28 @@ describe("spec: the picture a video shows before it is played", () => {
       await expect(slow).rejects.toThrow();
     });
 
+    it("a chunk that the attempt before had asked for, and that a film kept on its way", async () => {
+      for (const answer of [new Response(null, { status: 503 }), await validCipher(5)]) {
+        handshake();
+        const arriving = deferred<Response>();
+        fetchCipher.mockClear();
+        fetchCipher.mockImplementationOnce(() => arriving.promise);
+        const before = ask(5);
+        before.catch(() => undefined);
+        await vi.waitFor(() => expect(fetchCipher).toHaveBeenCalledOnce());
+        message({ type: "txt-still-done", mediaId: MEDIA, playing: true });
+        await expect(before).rejects.toThrow();
+        const next = ask(5);
+        next.catch(() => undefined);
+        await turn();
+        arriving.resolve(answer);
+        if (answer.ok) expect((await next).byteLength).toBe(1);
+        else await expect(next).rejects.toThrow();
+        expect(fetchCipher).toHaveBeenCalledOnce();
+        expect(missing()).toBe(answer.ok ? undefined : "failed");
+      }
+    });
+
     it("nothing, when the file itself is forged or asks for too much", async () => {
       const forged = await encryptedChunk(0);
       forged[0]! ^= 1;

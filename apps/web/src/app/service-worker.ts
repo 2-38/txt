@@ -62,6 +62,8 @@ interface SessionKeys {
 interface StillChunk {
   bytes: Promise<Uint8Array>;
   load: AbortController;
+  /** The line did not bring it. */
+  lost: boolean;
 }
 
 interface Handshake {
@@ -194,10 +196,9 @@ function dropStillChunk(owner: SessionKeys, chunkId: string): void {
 }
 
 /** Fetches one chunk for a picture. It has its own lifetime, because a film being started may share it. */
-function fetchStillChunk(owner: SessionKeys, info: MediaInfo, mediaId: string, index: number): Promise<Uint8Array> {
+function fetchStillChunk(owner: SessionKeys, info: MediaInfo, mediaId: string, index: number): StillChunk {
   const still = owner.stills.get(mediaId)!;
   if (++still.fetched > STILL_LIMIT) throw new Error("picture out of reach");
-  if (!still.missing.has(index)) still.missing.set(index, "arriving");
   const chunkId = `${mediaId}/${index}`;
   const load = new AbortController();
   const stop = (): void => load.abort();
@@ -212,17 +213,29 @@ function fetchStillChunk(owner: SessionKeys, info: MediaInfo, mediaId: string, i
     clearTimeout(idle);
     owner.lifetime.signal.removeEventListener("abort", stop);
   });
-  owner.stillChunks.set(chunkId, { bytes, load });
-  bytes.then(() => still.missing.delete(index), (error: unknown) => {
+  const chunk: StillChunk = { bytes, load, lost: false };
+  owner.stillChunks.set(chunkId, chunk);
+  bytes.catch((error: unknown) => {
     // A chunk that arrived and is not genuine stays refused; the next attempt must not fetch it again.
     const forged = error instanceof DOMException && error.name === "OperationError";
-    if (!forged && owner.stillChunks.get(chunkId)?.bytes === bytes) {
-      owner.stillChunks.delete(chunkId);
-      still.missing.set(index, "failed");
-    } else still.missing.delete(index);
+    if (forged || owner.stillChunks.get(chunkId) !== chunk) return;
+    owner.stillChunks.delete(chunkId);
+    chunk.lost = true;
   });
   if (owner.stillChunks.size > STILL_CHUNKS) dropStillChunk(owner, owner.stillChunks.keys().next().value!);
-  return bytes;
+  return chunk;
+}
+
+/** For a picture: one that is here or on its way already, also from the attempt before, or else a new one. */
+function stillChunk(owner: SessionKeys, info: MediaInfo, mediaId: string, index: number): Promise<Uint8Array> {
+  const chunk = owner.stillChunks.get(`${mediaId}/${index}`) ?? fetchStillChunk(owner, info, mediaId, index);
+  const { missing } = owner.stills.get(mediaId)!;
+  if (!missing.has(index)) missing.set(index, "arriving");
+  chunk.bytes.then(() => missing.delete(index), () => {
+    if (chunk.lost) missing.set(index, "failed");
+    else missing.delete(index);
+  });
+  return chunk.bytes;
 }
 
 self.addEventListener("fetch", (event) => {
@@ -360,7 +373,7 @@ function streamPlainSlice(
           assertActive();
         }
         const shared = still
-          ? await (kept(index) ?? fetchStillChunk(owner, info, mediaId, index))
+          ? await stillChunk(owner, info, mediaId, index)
           : navigator.onLine === false ? undefined : await kept(index)?.catch(() => undefined);
         assertActive();
         const plaintext = shared ?? await fetchChunk(owner, info, mediaId, index, transfer.signal, assertActive);

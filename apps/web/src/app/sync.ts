@@ -156,6 +156,8 @@ export class SyncEngine {
   /** The draft of the words that have no sheet yet, under a name of their own. */
   private words: DraftScheduler | null = null;
   private wordsAt = Number.NEGATIVE_INFINITY;
+  /** Who still keeps a draft of words that are this sheet's by now. */
+  private secondCopy: SyncEngine | null = null;
   /** Drafts whose latest snapshot is not on the device yet. */
   private readonly unstored = new Set<"sheet" | "words">();
   private readonly revisions: RevisionGuard;
@@ -220,7 +222,10 @@ export class SyncEngine {
     this.drafts = new DraftScheduler({
       delayMs: DRAFT_WINDOW_MS,
       capture: () => this.captureDraft(),
-      onDurable: (durable) => this.protectPendingDraft("sheet", !durable),
+      onDurable: (durable) => {
+        this.protectPendingDraft("sheet", !durable);
+        if (durable) void this.dropSecondCopy();
+      },
       // Dropped once the server holds the same content: keeping it would make
       // every reload ask "未確定の入力が残っています" for saved text (§10.6).
       clear: () => clearDraft({ accountId: this.accountId, documentId: this.documentId, sceneId: this.draftSceneId }),
@@ -281,6 +286,7 @@ export class SyncEngine {
    */
   hold(place: { documentId: string; sceneId: string }): void {
     if (this.heldDocument) return;
+    void this.dropSecondCopy(); // the page is blank: those words were deleted
     this.heldDocument = snapshotOf(this.callbacks.getDocument());
     this.wordsAt = Number.NEGATIVE_INFINITY;
     void this.drafts.flush(); // written before: still this sheet's
@@ -315,7 +321,15 @@ export class SyncEngine {
 
   /** The words that `from` kept are this sheet's now. At every moment one of the two drafts holds them. */
   async takeWords(from: SyncEngine): Promise<void> {
-    if (await this.drafts.store()) await from.forgetWords();
+    this.secondCopy = from;
+    if (await this.drafts.store()) await this.dropSecondCopy();
+  }
+
+  /** This sheet's own draft, or the server, has the words now. */
+  private async dropSecondCopy(): Promise<void> {
+    const from = this.secondCopy;
+    this.secondCopy = null;
+    await from?.forgetWords();
   }
 
   /** Another copy of the words is safe. Also after `stop()`. */
