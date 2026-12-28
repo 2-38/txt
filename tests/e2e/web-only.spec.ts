@@ -26,6 +26,32 @@ test("spec: Web専用化後もルートとOGP・ホーム画面アイコンを�
   }
 });
 
+test("spec: /assets/ に無いファイルは、ページにも保存されるものにもならない", async ({ page, request }) => {
+  const root = await request.get(BASE);
+  const [bundle] = /\/assets\/app\.[A-Z0-9]+\.js/.exec(await root.text())!;
+  // Asked for as a script, and opened as a page: the asset router treats the two differently.
+  for (const headers of [{ "Sec-Fetch-Mode": "no-cors" }, { "Sec-Fetch-Mode": "navigate" }]) {
+    const missing = await request.get(`${BASE}/assets/app.GONE0000.js`, { headers });
+    expect(missing.status()).toBe(404);
+    expect(missing.headers()["cache-control"]).toBe("no-store");
+    expect(missing.headers()["content-type"]).toContain("text/plain");
+    expect(await missing.text()).toBe("not found");
+    const there = await request.get(`${BASE}${bundle}`, { headers });
+    expect(there.status()).toBe(200);
+    expect(there.headers()).toMatchObject({
+      "cache-control": "public, max-age=31536000, immutable",
+      "cross-origin-resource-policy": "same-origin",
+      "x-content-type-options": "nosniff",
+    });
+    expect(there.headers()["content-type"]).toContain("javascript");
+  }
+  // Any other address still opens the app.
+  const other = await page.goto(`${BASE}/somewhere`);
+  expect(other!.status()).toBe(200);
+  expect(other!.headers()["cache-control"]).toBe("no-store");
+  await expect(page.getByRole("button", { name: "はじめて使う" })).toBeVisible();
+});
+
 for (const navigate of [false, true]) {
   test(`spec: ${navigate ? "ナビゲーション" : "通常GET"}でもAPIとローカルメディアをSPAへ迂回しない`, async ({ request }) => {
     const headers: Record<string, string> = navigate ? { "Sec-Fetch-Mode": "navigate" } : {};

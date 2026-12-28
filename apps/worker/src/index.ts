@@ -10,7 +10,7 @@
  *   replay. `nosniff` and `Referrer-Policy: no-referrer` are always sent.
  * - API, ciphertext and decrypted responses are `private, no-store`. Only
  *   hashed public assets get long-lived caching.
- * - The API and `/_local/` never fall through to the SPA index.html.
+ * - The API, `/_local/` and `/assets/` never fall through to the SPA index.html.
  */
 
 import { Hono } from "hono";
@@ -160,13 +160,22 @@ app.all("/_local/*", (c) => {
 });
 
 /**
- * Static assets and the SPA shell. The Service Worker and manifest are served
- * from the asset bundle; a missing API path never reaches here.
+ * What the asset layer has no file for (it answers the others by itself,
+ * without this Worker): the SPA shell, except under `/assets/`. There
+ * `_headers` allows a year in the cache, and a browser that asked for a script
+ * of an earlier release must not keep a page under that name.
  */
 app.get("*", async (c) => {
-  const response = await c.env.ASSETS.fetch(c.req.raw);
-  const headers = new Headers(response.headers);
   const url = new URL(c.req.url);
+  let response = await c.env.ASSETS.fetch(c.req.raw);
+  if (response.status === 404) {
+    if (url.pathname.startsWith("/assets/")) {
+      c.header("cache-control", "no-store");
+      return c.text("not found", 404);
+    }
+    response = await c.env.ASSETS.fetch(new Request(new URL("/", url), c.req.raw));
+  }
+  const headers = new Headers(response.headers);
   if (url.pathname === "/" || response.headers.get("content-type")?.includes("text/html")) {
     headers.set("content-security-policy", SHELL_CSP);
   }

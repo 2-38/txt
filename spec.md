@@ -666,7 +666,7 @@ CSPはself中心。script-src/connect-src/worker-srcはself、object-src/base-ur
 
 Web Bluetooth と Topics に対応するブラウザーで利用を引き続き禁止するため、全応答に `bluetooth=()` と `browsing-topics=()` を指定する。実ブラウザーのテストでは、両方の指定があり、どちらの機能も許可されていないことを確認する。ブラウザーが機能名を認識せず、その API も備えていない場合に限り、その機能名に対する未認識の警告を認める。
 
-API、暗号文、復号後応答はprivate,no-store。ハッシュ付き公開静的資産だけ長期キャッシュする。Service Worker本体は更新確認を妨げない。外部資産やログへファイル名・本文を漏らさない。
+API、暗号文、復号後応答はprivate,no-store。ハッシュ付き公開静的資産だけ長期キャッシュする。`/assets/`に無いファイルは404/no-storeとし、HTMLを返さない。Service Worker本体は更新確認を妨げない。外部資産やログへファイル名・本文を漏らさない。
 
 運用ログはリクエストID、一般化したルート、状態、時間、容量、エラーコードに限定する。本文、鍵、Cookie、Bearer、復旧認証値、WebAuthn応答、入力イベントのdata、IME候補、DOMを記録しない。IME調査用詳細トレースは開発用の固定テスト文字列だけで実行し、本番入力を採取しない。
 
