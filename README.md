@@ -17,18 +17,24 @@
   <img src="https://img.shields.io/badge/encryption-E2EE-brightgreen" alt="E2EE">
 </p>
 
-**txt** is a single-sheet memo at [txt.2-38.com](https://txt.2-38.com). There are no titles and no lists — open it and write. Text and attachments (photos, videos, audio) are encrypted in your browser before anything leaves the device, so the server only ever stores ciphertext.
+**txt** is a memo at [txt.2-38.com](https://txt.2-38.com). It opens directly to your main sheet. Text and attachments (photos, videos, audio) are encrypted in your browser before anything leaves the device, so the server only ever stores ciphertext.
 
 The implementation standard is [`spec.md`](./spec.md) (spec version 1.5, Web-only). This repository implements **the Web app and the server (Worker) only** — it works in desktop and mobile browsers, with no native app to install. Development rules live in [`AGENTS.md`](./AGENTS.md).
 
 ## ✨ Features
 
-- 📄 **One sheet** — a single document per account, saved and synced automatically; no titles, folders, or lists to manage
+- 📄 **Main and extra sheets** — saved and synced automatically, with no titles or folders to manage. Use **More → Sheets** to add, switch, or hide sheets
 - 🔑 **Passkey only** — no email address, phone number, or password; sign in with a discoverable passkey (fingerprint, face, or device unlock)
 - 🔐 **End-to-end encrypted** — a passkey PRF output derives a key-encryption key that wraps a random VaultKey; the server never receives plaintext, file names, MIME types, PRF output, or keys
 - 🖼️ **Encrypted attachments** — photos, videos, and audio are encrypted per-file in chunks and streamed back with Range support
 - 🌐 **Japanese / English UI** — the interface follows your browser language on first run and can be switched any time from the **More** menu; your choice is kept on the device
 - 📱 **Responsive** — desktop and mobile browsers, including Apple-device WebAuthn/PRF and an encrypted-media Service Worker
+
+## Import and share sheets
+
+With Node.js 24 or later, run `node scripts/sheet-link.mjs < memo.txt` to generate an import link from 1–4096 bytes of UTF-8 text. An agent can hand the link to the recipient, who can preview the text and choose **Import as a sheet** to add an editable copy to their account.
+
+From an extra sheet, choose **More → Share this sheet** to create a view or edit link. Editors collaborate on the same sheet and choose what to keep if edits conflict. The owner adds attachments and can revoke either link from the same menu. Anyone holding the link has its assigned permissions.
 
 ## 🔐 How the encryption works
 

@@ -42,10 +42,17 @@ routes.post("/uploads", async (c) => {
   const auth = await requireAuth(c);
   assertWriteRequestAllowed(c.req.raw, auth.via, c.env);
   const documentId = await activeDocumentId(c);
+  const sheetId = c.req.query("sheet");
+  if (sheetId !== undefined) {
+    const sheet = await c.env.DB.prepare("SELECT id FROM sheets WHERE id = ?1 AND account_id = ?2")
+      .bind(sheetId, auth.accountId).first();
+    if (!sheet) throw notFound("sheet not found");
+  }
   const { media, partCount, replayed } = await startUpload(c.env, {
     request: c.req.raw,
     accountId: auth.accountId,
     documentId,
+    sheetId,
     now: nowMs(),
   });
   return c.json(
@@ -161,6 +168,8 @@ routes.on(["GET", "HEAD"], "/:id/cipher", async (c) => {
       WHERE m.id = ?1 AND d.account_id = ?2 AND m.state = 'ready'
         AND (EXISTS (SELECT 1 FROM document_media dm
                       WHERE dm.document_id = d.id AND dm.media_id = m.id)
+          OR EXISTS (SELECT 1 FROM sheet_media sm
+                      WHERE sm.document_id = m.sheet_id AND sm.media_id = m.id)
           OR EXISTS (SELECT 1 FROM archive_media am
                       WHERE am.document_id = d.id AND am.media_id = m.id))`,
   )

@@ -44,9 +44,9 @@ export interface DocumentUpdate {
   referencedMediaIds: string[];
 }
 
-const MAX_CIPHERTEXT_BYTES = 2_097_152; // 2MiB request budget (spec §11.1)
+export const MAX_CIPHERTEXT_BYTES = 2_097_152; // 2MiB request budget (spec §11.1)
 const BASE64URL_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+export const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 
 export function etagFor(row: { id: string; sync_epoch: number; revision: number }): string {
   return `"d-${row.id}-e-${row.sync_epoch}-r${row.revision}"`;
@@ -66,24 +66,25 @@ export function normalizeEtag(value: string): string {
   return trimmed.startsWith("W/") ? trimmed.slice(2) : trimmed;
 }
 
-export async function loadDocument(env: Env, accountId: string): Promise<DocumentRow | null> {
+export async function loadDocument(env: Env, accountId: string, sheetId?: string): Promise<DocumentRow | null> {
   return env.DB.prepare(
     `SELECT id, account_id, sync_epoch, revision, encrypted_revision, format_version,
             key_version, mutation_id, nonce, ciphertext, last_payload_hash32, updated_at
-       FROM documents WHERE account_id = ?1`,
+       FROM ${sheetId === undefined ? "documents" : "sheets"} WHERE account_id = ?1${sheetId === undefined ? "" : " AND id = ?2"}`,
   )
-    .bind(accountId)
+    .bind(...(sheetId === undefined ? [accountId] : [accountId, sheetId]))
     .first<DocumentRow>();
 }
 
 export async function loadDocumentMeta(
   env: Env,
   accountId: string,
+  sheetId?: string,
 ): Promise<Pick<DocumentRow, "id" | "sync_epoch" | "revision"> | null> {
   return env.DB.prepare(
-    `SELECT id, sync_epoch, revision FROM documents WHERE account_id = ?1`,
+    `SELECT id, sync_epoch, revision FROM ${sheetId === undefined ? "documents" : "sheets"} WHERE account_id = ?1${sheetId === undefined ? "" : " AND id = ?2"}`,
   )
-    .bind(accountId)
+    .bind(...(sheetId === undefined ? [accountId] : [accountId, sheetId]))
     .first<Pick<DocumentRow, "id" | "sync_epoch" | "revision">>();
 }
 
@@ -211,10 +212,17 @@ export async function applyDocumentUpdate(
     row: DocumentRow;
     parsed: ParsedUpdate;
     now: number;
+    sheet?: boolean;
+    editShareId?: string;
   },
 ): Promise<{ revision: number; updatedAt: number }> {
   const { update, payloadHash } = options.parsed;
   const { row } = options;
+  const documentTable = options.sheet ? "sheets" : "documents";
+  const referenceTable = options.sheet ? "sheet_media" : "document_media";
+  const mediaScope = (alias: string, parameter: string): string => options.sheet
+    ? `${alias}.sheet_id = ${parameter}`
+    : `${alias}.document_id = ${parameter} AND ${alias}.sheet_id IS NULL`;
 
   if (update.formatVersion !== row.format_version || update.keyVersion !== row.key_version) {
     throw unprocessable("formatVersion/keyVersion do not match the stored document");
@@ -243,7 +251,7 @@ export async function applyDocumentUpdate(
     const pre = await env.DB.prepare(
       `SELECT COUNT(*) AS n FROM json_each(?1) j
         JOIN media m ON m.id = j.value
-       WHERE m.document_id = ?2 AND m.account_id = ?3 AND m.state = 'ready'`,
+       WHERE ${mediaScope("m", "?2")} AND m.account_id = ?3 AND m.state = 'ready'`,
     )
       .bind(idsJson, row.id, options.accountId)
       .first<{ n: number }>();
@@ -252,20 +260,25 @@ export async function applyDocumentUpdate(
     }
   }
 
-  // Guard: every later statement only applies when the CAS update applied.
-  const casGuard = `EXISTS (SELECT 1 FROM documents d
-     WHERE d.id = ?1 AND d.revision = ?2 AND d.mutation_id = ?3)`;
+  // The payload hash covers the reference set as well as the ciphertext.
+  // A concurrent request reusing the same mutation ID with a different
+  // payload must never change the references of the accepted revision.
+  const casGuard = `EXISTS (SELECT 1 FROM ${documentTable} d
+     WHERE d.id = ?1 AND d.revision = ?2 AND d.mutation_id = ?3 AND d.last_payload_hash32 = ?4)`;
 
   const statements: D1PreparedStatement[] = [];
   statements.push(
     env.DB.prepare(
-      `UPDATE documents
+      `UPDATE ${documentTable}
           SET revision = ?4, encrypted_revision = ?5, mutation_id = ?6, nonce = ?7,
               ciphertext = ?8, last_payload_hash32 = ?9, updated_at = ?10
         WHERE id = ?1 AND revision = ?2 AND mutation_id = ?3
+          AND (?14 IS NULL OR EXISTS (
+            SELECT 1 FROM sheet_shares WHERE sheet_id = ?1 AND id = ?14 AND mode = 'edit'
+          ))
           AND (?11 = 0 OR (SELECT COUNT(*) FROM json_each(?12) j
                              JOIN media m ON m.id = j.value
-                            WHERE m.document_id = ?1 AND m.account_id = ?13
+                            WHERE ${mediaScope("m", "?1")} AND m.account_id = ?13
                               AND m.state = 'ready') = ?11)`,
     ).bind(
       row.id,
@@ -281,41 +294,42 @@ export async function applyDocumentUpdate(
       refCount,
       idsJson,
       options.accountId,
+      options.editShareId ?? null,
     ),
   );
   statements.push(
     env.DB.prepare(
-      `DELETE FROM document_media
+      `DELETE FROM ${referenceTable}
         WHERE document_id = ?1 AND ${casGuard}`,
-    ).bind(row.id, nextRevision, update.mutationId),
+    ).bind(row.id, nextRevision, update.mutationId, payloadHash),
   );
   if (refCount > 0) {
     statements.push(
       env.DB.prepare(
-        `INSERT INTO document_media (document_id, media_id)
-         SELECT ?1, j.value FROM json_each(?4) j
+        `INSERT INTO ${referenceTable} (document_id, media_id)
+         SELECT ?1, j.value FROM json_each(?5) j
           WHERE ${casGuard}
             AND EXISTS (SELECT 1 FROM media m
-                         WHERE m.id = j.value AND m.document_id = ?1
-                           AND m.account_id = ?5 AND m.state = 'ready')`,
-      ).bind(row.id, nextRevision, update.mutationId, idsJson, options.accountId),
+                         WHERE m.id = j.value AND ${mediaScope("m", "?1")}
+                           AND m.account_id = ?6 AND m.state = 'ready')`,
+      ).bind(row.id, nextRevision, update.mutationId, payloadHash, idsJson, options.accountId),
     );
   }
   statements.push(
     env.DB.prepare(
-      `UPDATE media SET unreferenced_at = COALESCE(unreferenced_at, ?4)
-        WHERE document_id = ?1 AND state = 'ready' AND ${casGuard}
-          AND id NOT IN (SELECT media_id FROM document_media WHERE document_id = ?1)
+      `UPDATE media SET unreferenced_at = COALESCE(unreferenced_at, ?5)
+        WHERE ${mediaScope("media", "?1")} AND state = 'ready' AND ${casGuard}
+          AND id NOT IN (SELECT media_id FROM ${referenceTable} WHERE document_id = ?1)
           AND id NOT IN (SELECT media_id FROM archive_media WHERE document_id = ?1)`,
-    ).bind(row.id, nextRevision, update.mutationId, options.now),
+    ).bind(row.id, nextRevision, update.mutationId, payloadHash, options.now),
   );
   statements.push(
     env.DB.prepare(
       `UPDATE media SET unreferenced_at = NULL
-        WHERE document_id = ?1 AND ${casGuard}
-          AND (id IN (SELECT media_id FROM document_media WHERE document_id = ?1)
+        WHERE ${mediaScope("media", "?1")} AND ${casGuard}
+          AND (id IN (SELECT media_id FROM ${referenceTable} WHERE document_id = ?1)
             OR id IN (SELECT media_id FROM archive_media WHERE document_id = ?1))`,
-    ).bind(row.id, nextRevision, update.mutationId),
+    ).bind(row.id, nextRevision, update.mutationId, payloadHash),
   );
 
   const results = await env.DB.batch(statements);

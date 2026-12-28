@@ -35,6 +35,44 @@ const EN: Record<string, string> = {
   スキップ: "Skip",
   閉じる: "Close",
 
+  シート: "Sheets",
+  メイン: "Main",
+  追加シート: "Extra sheet",
+  "追加シート {number}": "Extra sheet {number}",
+  "追加シート · メイン": "Extra sheet · Main",
+  "追加シートを編集中。メインに戻る": "Editing an extra sheet. Return to Main",
+  白紙のシート: "Blank sheet",
+  白紙のシートを追加: "Add blank sheet",
+  "追加シートが上限に達しています。": "You have reached the sheet limit.",
+  シートを整理: "Organize sheets",
+  編集中: "Current sheet",
+  "再表示 · {sheet}": "Show · {sheet}",
+  "非表示 · {sheet}": "Hide · {sheet}",
+  "非表示にしたシートは、ここから再表示できます。": "You can show hidden sheets again here.",
+  "シートを開けませんでした。": "Couldn't open the sheet.",
+  "切り替える前に、このシートの同期を完了してください。": "Finish syncing this sheet before switching.",
+
+  共有されたメモ: "Shared note",
+  追加シートとして取り込む: "Import as a sheet",
+  取り込む: "Import",
+  このシートを共有: "Share this sheet",
+  "リンクを持つ人は、このシートを開けます。リンクを渡す相手を確認してください。": "Anyone with the link can open this sheet. Share it with people you intend to give access to.",
+  閲覧用リンクを作成: "Create view link",
+  共同編集用リンクを作成: "Create edit link",
+  閲覧用リンクを失効: "Revoke view link",
+  共同編集用リンクを失効: "Revoke edit link",
+  "以前のリンクは失効します。": "This replaces the previous link.",
+  "リンクを失効しました。": "Link revoked.",
+  閲覧用リンク: "View link",
+  共同編集用リンク: "Edit link",
+  共有リンク: "Share link",
+  "共有リンクの操作を完了できませんでした。": "Couldn't complete the share link operation.",
+  "共有リンクを確認してください。": "Check the share link.",
+  "共有シートを開けませんでした。": "Couldn't open the shared sheet.",
+  "リンクが有効か、通信と端末の時刻を確認してください。": "Check the link, your connection, and this device's clock.",
+  "閲覧専用 · 閉じる": "View only · Close",
+  "共同編集 · 閉じる": "Editing together · Close",
+
   // Gate / auth
   "メールアドレスなしで、1枚のテキストを。": "One sheet of text, no email address.",
   "パスキーで暗号化された、あなた専用の1枚です。本文と添付は端末で暗号化され、サーバーには暗号文だけが保存されます。":
@@ -348,6 +386,9 @@ export function applyStaticLocale(): void {
   const setAttr = (selector: string, name: string, value: string) => {
     document.querySelector(selector)?.setAttribute(name, value);
   };
+  setText("#link-title", t("共有されたメモ"));
+  setText("#link-import", t("追加シートとして取り込む"));
+  setText("#link-close", t("閉じる"));
   setText(".empty-hint", t("ここから書く。自動で保存されます。"));
   setAttr("#editor-host", "aria-label", t("テキスト"));
   setAttr("#attach-button", "title", t("添付"));

@@ -23,6 +23,7 @@ import {
 import type { DocumentModel, MediaInfo } from "../../../../packages/protocol/src/document.ts";
 import { ApiRequestError, api } from "./api.ts";
 import type { DocumentResponse } from "./api.ts";
+import type { SheetShare } from "../../../../packages/protocol/src/sheet-share.ts";
 import type { CryptoBridge } from "./crypto-bridge.ts";
 import { DraftScheduler } from "./draft-scheduler.ts";
 import type { RevisionGuard } from "./revision-guard.ts";
@@ -141,6 +142,9 @@ export class SyncEngine {
   private backoffMs = 1000;
   private lastInteraction = Date.now();
   private stopped = false;
+  private readonly sheetId?: string;
+  private readonly share?: SheetShare;
+  private readonly draftDocumentId: string;
   private syncing = false;
   private dirty = false;
   private channel: BroadcastChannel | null = null;
@@ -162,6 +166,8 @@ export class SyncEngine {
     callbacks: SyncCallbacks;
     accountId: string;
     documentId: string;
+    sheetId?: string;
+    share?: SheetShare;
     keyVersion: number;
     vaultKey: Uint8Array;
     /** Base revision/ETag of the document already loaded into the editor. */
@@ -187,6 +193,9 @@ export class SyncEngine {
     this.baseDocument = snapshotOf(options.callbacks.getDocument());
     this.accountId = options.accountId;
     this.documentId = options.documentId;
+    this.sheetId = options.sheetId;
+    this.share = options.share;
+    this.draftDocumentId = options.share?.id ?? options.documentId;
     this.keyVersion = options.keyVersion;
     this.vaultKey = options.vaultKey;
     this.baseEtag = options.baseEtag ?? null;
@@ -197,7 +206,7 @@ export class SyncEngine {
       capture: () => this.captureDraft(),
       // Dropped once the server holds the same content: keeping it would make
       // every reload ask "未確定の入力が残っています" for saved text (§10.6).
-      clear: () => clearDraft({ accountId: this.accountId, documentId: this.documentId }),
+      clear: () => clearDraft({ accountId: this.accountId, documentId: this.draftDocumentId }),
     });
   }
 
@@ -317,6 +326,17 @@ export class SyncEngine {
   /* ---------------------------------------------------------------- */
   /* Saving                                                            */
   /* ---------------------------------------------------------------- */
+
+  private documentRouteArgs(): [sheetId?: string, share?: SheetShare] {
+    if (this.share) return [undefined, this.share];
+    return this.sheetId === undefined ? [] : [this.sheetId];
+  }
+
+  async saveBeforeSwitch(): Promise<boolean> {
+    await this.syncingPromise;
+    await this.saveNow();
+    return !this.syncing && !this.dirty && !this.stopped && this.callbacks.isSafePoint();
+  }
 
   private scheduleSave(): void {
     // Stopped (locked, or a rollback was refused): work that was in flight may
@@ -569,6 +589,7 @@ export class SyncEngine {
           referencedMediaIds: payload.referencedMediaIds,
         },
         sentAgainst,
+        ...this.documentRouteArgs(),
       );
       if (this.stopped) {
         // The page stopped while this save was in flight — a read refused a
@@ -716,6 +737,10 @@ export class SyncEngine {
 
   private async handleSaveError(error: Error, generation: number): Promise<void> {
     if (error instanceof ApiRequestError) {
+      if (this.share && error.status === 404) {
+        this.callbacks.onState("auth-expired", t("共有リンクを確認してください。"));
+        return;
+      }
       if (error.status === 401) {
         this.callbacks.onState("auth-expired", t("再ログインが必要です。"));
         return; // no infinite retry on 401
@@ -787,7 +812,7 @@ export class SyncEngine {
     const knownWhenSent = this.revisions.current();
     let remote: { data?: DocumentResponse; etag?: string; notModified: boolean };
     try {
-      remote = await api.document();
+      remote = await (this.share ? api.document(undefined, undefined, this.share) : this.sheetId ? api.document(undefined, this.sheetId) : api.document());
     } catch {
       this.scheduleRetry();
       return;
@@ -1036,7 +1061,7 @@ export class SyncEngine {
     // base has been adopted.
     const unopened = this.baseEtagIsUnopened();
     try {
-      const result = await api.document(unopened ? undefined : baseWhenSent ?? undefined);
+      const result = await api.document(unopened ? undefined : baseWhenSent ?? undefined, ...this.documentRouteArgs());
       if (this.stopped) return;
       if (result.notModified) {
         // 304 says "the copy at the base you sent is still the current one".
@@ -1135,6 +1160,9 @@ export class SyncEngine {
         this.callbacks.onState("auth-expired", t("再ログインが必要です。"));
         return;
       }
+      if (this.share && error instanceof ApiRequestError && error.status === 404) {
+        this.callbacks.onState("auth-expired", t("共有リンクを確認してください。"));
+      }
       // Network hiccups keep the polling cadence; no tight retry loop.
     }
   }
@@ -1214,7 +1242,7 @@ export class SyncEngine {
     const draft = {
       vaultKey: this.vaultKey,
       accountId: this.accountId,
-      documentId: this.documentId,
+      documentId: this.draftDocumentId,
       plaintextDocument: serializeDocument(this.callbacks.getDocument()),
       baseEtag: this.baseEtag,
       mutationId: this.inFlight?.mutationId ?? null,

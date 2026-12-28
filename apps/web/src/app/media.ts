@@ -1,3 +1,5 @@
+import { sharedPath, signedShareHeaders } from "../../../../packages/protocol/src/sheet-share.ts";
+import type { SheetShare } from "../../../../packages/protocol/src/sheet-share.ts";
 /**
  * Media transfer (spec §11).
  *
@@ -168,6 +170,7 @@ export async function uploadFile(options: {
   file: File;
   kind: MediaKind;
   documentId: string;
+  sheetId?: string;
   bridge: CryptoBridge;
   signal: AbortSignal;
   onProgress: (fraction: number) => void;
@@ -187,7 +190,7 @@ export async function uploadFile(options: {
     cipherBytes,
     cryptoFormat: 1,
     chunkBytes: CHUNK_PLAIN_BYTES + 16,
-  });
+  }, ...(options.sheetId === undefined ? [] : [options.sheetId]));
   options.onStarted(start.mediaId);
 
   const partCount = start.partCount;
@@ -261,10 +264,13 @@ export async function fetchDecrypted(options: {
   info: MediaInfo;
   documentId: string;
   bridge: CryptoBridge;
+  share?: SheetShare;
 }): Promise<Blob> {
   const { mediaId, info, documentId, bridge } = options;
-  const response = await fetch(`/api/v1/media/${encodeURIComponent(mediaId)}/cipher`, {
-    credentials: "same-origin",
+  const path = options.share ? sharedPath(options.share, mediaId) : `/api/v1/media/${encodeURIComponent(mediaId)}/cipher`;
+  const response = await fetch(path, {
+    headers: options.share ? await signedShareHeaders(options.share, "GET", path, new Headers()) : undefined,
+    credentials: options.share ? "omit" : "same-origin",
   });
   if (!response.ok) throw new Error(t("メディアを取得できません。"));
   const ciphertext = new Uint8Array(await response.arrayBuffer());

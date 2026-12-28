@@ -262,6 +262,10 @@ export class Editor {
     return this.compositionState === "idle" && !this.view.composing;
   }
 
+  setEditable(editable: boolean): void {
+    this.view.setProps({ editable: () => editable });
+  }
+
   focus(): void {
     this.view.focus();
   }

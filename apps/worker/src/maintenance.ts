@@ -92,7 +92,8 @@ async function cleanUnreferencedMedia(env: Env, now: number): Promise<void> {
       `SELECT 1 FROM media m
         WHERE m.id = ?1 AND m.state = 'ready' AND m.unreferenced_at IS NOT NULL
           AND NOT EXISTS (SELECT 1 FROM document_media dm WHERE dm.media_id = m.id)
-          AND NOT EXISTS (SELECT 1 FROM archive_media am WHERE am.media_id = m.id)`,
+          AND NOT EXISTS (SELECT 1 FROM archive_media am WHERE am.media_id = m.id)
+          AND NOT EXISTS (SELECT 1 FROM sheet_media sm WHERE sm.media_id = m.id)`,
     )
       .bind(media.id)
       .first();
@@ -102,7 +103,8 @@ async function cleanUnreferencedMedia(env: Env, now: number): Promise<void> {
       `UPDATE media SET state = 'deleting'
         WHERE id = ?1 AND state = 'ready' AND unreferenced_at IS NOT NULL
           AND NOT EXISTS (SELECT 1 FROM document_media dm WHERE dm.media_id = media.id)
-          AND NOT EXISTS (SELECT 1 FROM archive_media am WHERE am.media_id = media.id)`,
+          AND NOT EXISTS (SELECT 1 FROM archive_media am WHERE am.media_id = media.id)
+          AND NOT EXISTS (SELECT 1 FROM sheet_media sm WHERE sm.media_id = media.id)`,
     )
       .bind(media.id)
       .run();

@@ -42,6 +42,15 @@
       permanent controls are 添付 (attach) and その他 (more), pinned to the
       bottom edge above the safe area / software keyboard.
     -->
+    <section id="link-preview" class="link-preview" aria-labelledby="link-title" hidden>
+      <h1 id="link-title" tabindex="-1">共有されたメモ</h1>
+      <pre id="link-text" class="link-preview-text"></pre>
+      <div class="link-preview-actions">
+        <a id="link-close" href="/">閉じる</a>
+        <button id="link-import" class="button" type="button">追加シートとして取り込む</button>
+      </div>
+    </section>
+
     <main id="app" hidden>
       <!--
         Empty-state hint (spec §4.1). It sits outside the editing DOM and is
@@ -75,6 +84,7 @@
             />
           </svg>
         </button>
+        <button id="sheet-home" class="sheet-home" type="button" hidden></button>
         <span id="sync-status" class="sync-status" role="status" aria-live="polite"></span>
         <button
           id="more-button"

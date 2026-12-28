@@ -41,9 +41,13 @@ interface MediaInfo {
   fileKey: string;
 }
 
+import { sharedPath, signedShareHeaders } from "../../../../packages/protocol/src/sheet-share.ts";
+import type { SheetShare } from "../../../../packages/protocol/src/sheet-share.ts";
+
 interface SessionKeys {
   accountId: string;
   documentId: string;
+  share?: SheetShare;
   media: Map<string, MediaInfo>;
   generation: number;
   ownerClientId: string;
@@ -55,6 +59,7 @@ interface Handshake {
   sessionGeneration: number;
   accountId: string;
   documentId: string;
+  share?: SheetShare;
   media: Record<string, MediaInfo>;
 }
 
@@ -98,6 +103,7 @@ self.addEventListener("message", (event) => {
     const nextSession: SessionKeys = {
       accountId: handshake.accountId,
       documentId: handshake.documentId,
+      share: handshake.share,
       media: new Map(Object.entries(handshake.media)),
       generation: handshake.sessionGeneration,
       ownerClientId: clientId,
@@ -263,7 +269,7 @@ function streamPlainSlice(
         assertActive();
         const plainStart = index * CHUNK_PLAIN_BYTES;
         const chunkPlainBytes = Math.min(CHUNK_PLAIN_BYTES, info.plainBytes - plainStart);
-        const ciphertext = await readCipherChunk(info, mediaId, index, transfer.signal, assertActive);
+        const ciphertext = await readCipherChunk(info, mediaId, index, transfer.signal, assertActive, owner.share);
         assertActive();
         // Capture the owning session, never another client's keys, for the AAD.
         const aad = mediaChunkAad(
@@ -306,14 +312,19 @@ async function readCipherChunk(
   index: number,
   signal: AbortSignal,
   assertActive: () => void,
+  share?: SheetShare,
 ): Promise<Uint8Array> {
   const expectedBytes = Math.min(CHUNK_PLAIN_BYTES, info.plainBytes - index * CHUNK_PLAIN_BYTES) + 16;
   const cipherStart = index * CIPHER_CHUNK_BYTES;
   const cipherEnd = cipherStart + expectedBytes - 1;
   const cipherTotal = info.plainBytes + info.chunkCount * 16;
-  const response = await fetch(`/api/v1/media/${encodeURIComponent(mediaId)}/cipher`, {
-    headers: { range: `bytes=${cipherStart}-${cipherEnd}` },
-    credentials: "same-origin",
+  const path = share ? sharedPath(share, mediaId) : `/api/v1/media/${encodeURIComponent(mediaId)}/cipher`;
+  const headers = new Headers({ range: `bytes=${cipherStart}-${cipherEnd}` });
+  if (share) await signedShareHeaders(share, "GET", path, headers);
+  assertActive();
+  const response = await fetch(path, {
+    headers,
+    credentials: share ? "omit" : "same-origin",
     cache: "no-store",
     signal,
   });

@@ -15,6 +15,7 @@ import {
   aesGcmEncrypt,
   deriveDraftKey,
   deriveDocumentKey,
+  deriveSheetRoot,
   deriveKek,
   deriveRecoveryAuth,
   deriveRecoveryKek,
@@ -215,4 +216,10 @@ describe("known-answer vectors", () => {
     expect(chunks).toBe(512);
     expect(plain + chunks * 16).toBe(536_879_104);
   });
+});
+
+it("derives a sheet-specific share root without changing the main document key", async () => {
+  const root = await deriveSheetRoot(VAULT_KEY, ACCOUNT_ID, DOCUMENT_ID, 1);
+  expect(hex(root)).toBe("bf436d9fe3679cec06718f92925773e7bcaaff0029ac282b06e8fb2e0271a756");
+  expect(hex(await deriveSheetRoot(VAULT_KEY, ACCOUNT_ID, MUTATION_ID, 1))).not.toBe(hex(root));
 });

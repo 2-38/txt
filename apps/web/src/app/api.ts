@@ -1,3 +1,5 @@
+import { sharedPath, signedShareHeaders } from "../../../../packages/protocol/src/sheet-share.ts";
+import type { ShareMode, SheetShare } from "../../../../packages/protocol/src/sheet-share.ts";
 /**
  * API client (spec §12.2).
  *
@@ -24,6 +26,7 @@ export class ApiRequestError extends Error {
 }
 
 export interface DocumentResponse {
+  shareMode?: ShareMode;
   accountId: string;
   documentId: string;
   syncEpoch: number;
@@ -151,7 +154,7 @@ class ApiClient {
       method,
       headers,
       body,
-      credentials: "same-origin",
+      credentials: init.credentials ?? "same-origin",
     });
 
     if (response.status === 304) return undefined as T;
@@ -317,12 +320,13 @@ class ApiClient {
   }
 
   /* document */
-  async document(etag?: string): Promise<{ data?: DocumentResponse; etag?: string; notModified: boolean }> {
+  async document(etag?: string, sheetId?: string, share?: SheetShare): Promise<{ data?: DocumentResponse; etag?: string; notModified: boolean }> {
     const headers = new Headers();
     if (etag) headers.set("if-none-match", etag);
-    const response = await fetch("/api/v1/document", {
-      headers,
-      credentials: "same-origin",
+    const path = share ? sharedPath(share) : this.documentPath(sheetId);
+    const response = await fetch(path, {
+      headers: share ? await signedShareHeaders(share, "GET", path, headers) : headers,
+      credentials: share ? "omit" : "same-origin",
     });
     if (response.status === 304) {
       return { notModified: true, etag: etag ?? undefined };
@@ -349,11 +353,48 @@ class ApiClient {
     return { data, etag: current || undefined, notModified: false };
   }
 
-  putDocument(payload: Record<string, unknown>, etag: string) {
+  async putDocument(payload: Record<string, unknown>, etag: string, sheetId?: string, share?: SheetShare) {
+    if (share) {
+      const path = sharedPath(share);
+      const body = JSON.stringify(payload);
+      const headers = await signedShareHeaders(share, "PUT", path,
+        new Headers({ "content-type": "application/json", "if-match": etag }), body);
+      return this.request<{ etag: string; revision: number; mutationId: string; updatedAt: number }>(
+        path, { method: "PUT", body, headers, credentials: "omit" },
+      );
+    }
     return this.request<{ etag: string; revision: number; mutationId: string; updatedAt: number }>(
-      "/api/v1/document",
+      this.documentPath(sheetId),
       { method: "PUT", json: payload, headers: { "if-match": etag } },
     );
+  }
+
+  private documentPath(sheetId?: string): string {
+    return sheetId === undefined ? "/api/v1/document" : `/api/v1/sheets/${encodeURIComponent(sheetId)}`;
+  }
+
+  sheets() {
+    return this.request<{ sheets: Array<{ id: string; hidden: boolean }>; limit: number }>("/api/v1/sheets");
+  }
+
+  createSheet(id: string, payload: Record<string, unknown>) {
+    return this.request<{ id: string }>(this.documentPath(id), { method: "POST", json: payload });
+  }
+
+  setSheetHidden(id: string, hidden: boolean) {
+    return this.request<{ ok: boolean }>(this.documentPath(id), { method: "PATCH", json: { hidden } });
+  }
+
+  listShareModes(id: string) {
+    return this.request<{ modes: ShareMode[] }>(`${this.documentPath(id)}/shares`);
+  }
+
+  publishShare(id: string, mode: ShareMode, key: { id: string; publicKey: string }) {
+    return this.request<{ ok: boolean }>(`${this.documentPath(id)}/shares/${mode}`, { method: "PUT", json: key });
+  }
+
+  revokeShare(id: string, mode: ShareMode) {
+    return this.request<{ ok: boolean }>(`${this.documentPath(id)}/shares/${mode}`, { method: "DELETE" });
   }
 
   /* archives */
@@ -387,7 +428,7 @@ class ApiClient {
   }
 
   /* media */
-  startUpload(payload: Record<string, unknown>) {
+  startUpload(payload: Record<string, unknown>, sheetId?: string) {
     return this.request<{
       mediaId: string;
       state: string;
@@ -395,7 +436,7 @@ class ApiClient {
       partBytes: number;
       cipherBytes: number;
       replayed: boolean;
-    }>("/api/v1/media/uploads", { method: "POST", json: payload });
+    }>(sheetId === undefined ? "/api/v1/media/uploads" : `/api/v1/media/uploads?sheet=${encodeURIComponent(sheetId)}`, { method: "POST", json: payload });
   }
 
   async uploadPart(mediaId: string, partNumber: number, bytes: Uint8Array, signal?: AbortSignal): Promise<void> {

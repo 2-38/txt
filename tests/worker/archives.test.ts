@@ -700,3 +700,56 @@ describe("read-only archives API", () => {
     expect(badCt.status).toBe(400);
   });
 });
+
+describe("additional sheets and existing archive isolation", () => {
+  function documentBody(revision = 0, referencedMediaIds: string[] = []) {
+    return {
+      formatVersion: 1, keyVersion: 1, encryptedRevision: revision, mutationId: crypto.randomUUID(),
+      nonce: randomB64(12), ciphertext: randomB64(64), referencedMediaIds,
+    };
+  }
+
+  it("enforces the account sheet limit atomically and keeps the original document endpoint", async () => {
+    const owner = await seedActiveAccount();
+    const stranger = await seedActiveAccount();
+    const sheetIds = Array.from({ length: 9 }, () => crypto.randomUUID());
+    const payloads = sheetIds.map(() => documentBody());
+    const created = await Promise.all(sheetIds.map((id, index) => SELF.fetch(`${BASE}/api/v1/sheets/${id}`, {
+      method: "POST",
+      headers: { ...webHeaders, cookie: owner.cookie },
+      body: JSON.stringify(payloads[index]),
+    })));
+    expect(created.filter(({ status }) => status === 201)).toHaveLength(8);
+    expect(created.filter(({ status }) => status === 409)).toHaveLength(1);
+    const index = created.findIndex(({ status }) => status === 201);
+    const sheet = `${BASE}/api/v1/sheets/${sheetIds[index]}`;
+    const replay = await SELF.fetch(sheet, {
+      method: "POST", headers: { ...webHeaders, cookie: owner.cookie },
+      body: JSON.stringify(payloads[index]),
+    });
+    expect(replay.status).toBe(200);
+    expect((await SELF.fetch(sheet, { headers: { cookie: stranger.cookie } })).status).toBe(404);
+    expect((await SELF.fetch(sheet, {
+      method: "PATCH", headers: { ...webHeaders, cookie: stranger.cookie }, body: '{"hidden":true}',
+    })).status).toBe(404);
+    const original = await SELF.fetch(`${BASE}/api/v1/document`, { headers: { cookie: owner.cookie } });
+    expect(await original.json()).toMatchObject({ documentId: owner.documentId, revision: 0 });
+  });
+
+  it("rejects a main attachment reference in an extra sheet owned by the same account", async () => {
+    const owner = await seedActiveAccount();
+    const mainMedia = await uploadReadyMedia(owner);
+    const id = crypto.randomUUID();
+    const url = `${BASE}/api/v1/sheets/${id}`;
+    const headers = { ...webHeaders, cookie: owner.cookie };
+    expect((await SELF.fetch(url, { method: "POST", headers, body: JSON.stringify(documentBody()) })).status).toBe(201);
+    const original = await SELF.fetch(url, { headers });
+    const result = await SELF.fetch(url, {
+      method: "PUT", headers: { ...headers, "if-match": original.headers.get("etag")! },
+      body: JSON.stringify(documentBody(1, [mainMedia])),
+    });
+    expect(result.status).toBe(422);
+    const readback = await SELF.fetch(url, { headers });
+    expect(await readback.json()).toMatchObject({ revision: 0, referencedMediaIds: [] });
+  });
+});

@@ -1,0 +1,256 @@
+import { execFileSync } from "node:child_process";
+import { mkdir } from "node:fs/promises";
+import { expect, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
+import { openShareURL, sharedPath, signedShareHeaders } from "../../packages/protocol/src/sheet-share.ts";
+import { installVirtualAuthenticator } from "./helpers/authenticator.ts";
+import { registerViaOnboarding } from "./helpers/onboarding.ts";
+
+const BASE = process.env.TXT_BASE_URL ?? "http://localhost:8799";
+const PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC",
+  "base64",
+);
+const editor = (page: Page) => page.locator("#editor-host .ProseMirror");
+
+async function register(page: Page) {
+  await installVirtualAuthenticator(page, { hasPrf: true });
+  await page.goto("/");
+  await registerViaOnboarding(page);
+  await expect(editor(page)).toBeVisible();
+}
+
+async function openMenu(page: Page) {
+  await page.locator("#more-button").click();
+}
+
+async function openSheets(page: Page) {
+  await openMenu(page);
+  await page.getByRole("button", { name: "シート", exact: true }).click();
+  await expect(page.locator("#dialog-title")).toHaveText("シート");
+}
+
+async function selectSheet(page: Page, heading: string) {
+  await openSheets(page);
+  await page.getByRole("button", { name: heading, exact: true }).click();
+}
+
+async function attach(page: Page, name: string) {
+  await page.locator("#file-input").setInputFiles({ name, mimeType: "image/png", buffer: PNG });
+  const image = page.getByRole("img", { name });
+  await expect(image).toBeVisible();
+  await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1);
+}
+
+async function capture(page: Page, file: string) {
+  const directory = process.env.TXT_SCREENSHOT_DIR;
+  if (!directory) return;
+  await mkdir(directory, { recursive: true });
+  await page.screenshot({ path: `${directory}/${file}.png`, animations: "disabled" });
+}
+
+test("main and two independent editable sheets still have their own media and backup", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await register(page);
+  await editor(page).fill("以前の観察ノート");
+  await openMenu(page);
+  await page.getByRole("button", { name: "いまの1枚を保管して白紙にする" }).click();
+  await page.getByRole("button", { name: "保管して白紙にする", exact: true }).click();
+  await expect(editor(page)).toHaveText("");
+  await editor(page).fill("メインの作業メモ");
+
+  await selectSheet(page, "白紙のシートを追加");
+  await expect(page.locator("#sheet-home")).toBeVisible();
+  await expect(editor(page)).toHaveText("");
+  await editor(page).fill("散歩の持ち物\n水筒、帽子、地図");
+  await attach(page, "map.png");
+
+  await selectSheet(page, "白紙のシートを追加");
+  await expect(editor(page)).toHaveText("");
+  await editor(page).fill("週末の買い物\nりんご、牛乳、パン");
+  await attach(page, "groceries.png");
+  await expect(page.getByRole("img", { name: "map.png" })).toHaveCount(0);
+  await capture(page, "mobile-extra-sheet");
+
+  await openSheets(page);
+  await expect(page.getByRole("button", { name: "散歩の持ち物", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: /週末の買い物/ })).toContainText("編集中");
+  await expect(page.getByRole("button", { name: "白紙のシートを追加" })).toBeEnabled();
+  await capture(page, "mobile-sheet-list");
+  await page.locator("#dialog-close").click();
+  await page.locator("#sheet-home").click();
+  await expect(editor(page)).toHaveText("メインの作業メモ");
+  await expect(page.locator("#sheet-home")).toBeHidden();
+
+  await page.reload();
+  await expect(editor(page)).toHaveText("メインの作業メモ");
+  await capture(page, "mobile-main-sheet");
+  await selectSheet(page, "散歩の持ち物");
+  await expect(editor(page)).toContainText("水筒、帽子、地図");
+  await expect.poll(() => page.getByRole("img", { name: "map.png" }).evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1);
+  await selectSheet(page, "週末の買い物");
+  await expect(editor(page)).toContainText("りんご、牛乳、パン");
+  await expect.poll(() => page.getByRole("img", { name: "groceries.png" }).evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1);
+  await page.keyboard.press("Control+z");
+  await expect(editor(page)).toContainText("りんご、牛乳、パン");
+
+  await page.locator("#sheet-home").click();
+  await expect(editor(page)).toHaveText("メインの作業メモ");
+  await openMenu(page);
+  await page.getByRole("button", { name: "過去のバックアップ（1件）" }).click();
+  await page.locator(".archive-item").filter({ hasText: "以前の観察ノート" }).click();
+  await expect(page.locator("#archives-title")).toContainText("読み取り専用");
+  await expect(page.locator("#archives-body")).toContainText("以前の観察ノート");
+  await page.locator("#archives-back").click();
+  await page.locator("#archives-close").click();
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openSheets(page);
+  await page.getByRole("button", { name: "シートを整理" }).click();
+  await page.getByRole("button", { name: "非表示 · 週末の買い物" }).click();
+  await expect(page.getByRole("button", { name: "再表示 · 週末の買い物" })).toBeVisible();
+  await page.locator("#dialog-close").click();
+  await openSheets(page);
+  await expect(page.getByRole("button", { name: "週末の買い物", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "白紙のシートを追加" })).toBeEnabled();
+  await capture(page, "desktop-sheet-list");
+  await page.getByRole("button", { name: "シートを整理" }).click();
+  await page.getByRole("button", { name: "再表示 · 週末の買い物" }).click();
+  await expect(page.getByRole("button", { name: "非表示 · 週末の買い物" })).toBeVisible();
+  await page.locator("#dialog-close").click();
+  await selectSheet(page, "週末の買い物");
+  await expect(editor(page)).toContainText("りんご、牛乳、パン");
+});
+
+async function publish(page: Page, mode: "閲覧用" | "共同編集用") {
+  await openMenu(page);
+  await page.getByRole("button", { name: "このシートを共有" }).click();
+  await page.getByRole("button", { name: new RegExp(`${mode}リンクを作成`) }).click();
+  const field = page.getByRole("textbox", { name: "共有リンク" });
+  await expect(field).toBeVisible();
+  const url = await field.inputValue();
+  await page.getByRole("button", { name: "閉じる", exact: true }).click();
+  return url;
+}
+
+test("CLI text imports through the owner, and separate share sessions respect view and edit scope", async ({
+  page, browser,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await register(page);
+  await editor(page).fill("所有者だけのメイン");
+  await expect(page.locator("#sync-status")).toHaveText("同期済み");
+  const link = execFileSync(process.execPath, ["scripts/sheet-link.mjs"], {
+    env: { ...process.env, TXT_SHEET_ORIGIN: BASE },
+    input: "遠足の持ち物\n水筒、帽子、地図",
+    encoding: "utf-8",
+  }).trim();
+  expect(link).not.toContain("持ち物");
+  await page.goto(link);
+  await expect(page.locator("#link-text")).toContainText("遠足の持ち物");
+  await expect(page.locator("#app")).toBeHidden();
+  await capture(page, "mobile-cli-preview");
+  await page.locator("#link-import").click();
+  await page.getByRole("button", { name: "取り込む", exact: true }).click();
+  await expect(editor(page)).toContainText("遠足の持ち物");
+  await attach(page, "trip-map.png");
+
+  const readUrl = await publish(page, "閲覧用");
+  const editUrl = await publish(page, "共同編集用");
+  const reader = await browser.newContext({ locale: "ja-JP", viewport: { width: 390, height: 844 } });
+  const collaborator = await browser.newContext({ locale: "ja-JP", viewport: { width: 390, height: 844 } });
+  try {
+    const view = await reader.newPage();
+    await view.goto(readUrl);
+    await expect(editor(view)).toHaveAttribute("contenteditable", "false");
+    await expect(editor(view)).toContainText("遠足の持ち物");
+    await expect.poll(() => view.getByRole("img", { name: "trip-map.png" }).evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1);
+    await expect(view.locator("#more-button")).toBeHidden();
+    const { share: readShare } = await openShareURL(new URL(readUrl).hash);
+    const path = sharedPath(readShare);
+    const body = "{}";
+    const headers = await signedShareHeaders(readShare, "PUT", path, new Headers({
+      "content-type": "application/json", "x-txt-request": "1", origin: BASE,
+    }), body);
+    expect((await reader.request.put(BASE + path, { headers: Object.fromEntries(headers), data: body })).status()).toBe(403);
+    for (const ownerPath of ["/api/v1/document", "/api/v1/sheets", "/api/v1/archives", "/api/v1/credentials"]) {
+      expect((await reader.request.get(BASE + ownerPath)).status()).toBe(401);
+    }
+
+    const guest = await collaborator.newPage();
+    await guest.goto(editUrl);
+    await expect(editor(guest)).toHaveAttribute("contenteditable", "true");
+    await expect(editor(guest)).toContainText("遠足の持ち物");
+    await expect(guest.locator("#attach-button")).toBeHidden();
+    await capture(guest, "mobile-shared-editor");
+
+    await editor(guest).click();
+    await guest.keyboard.press("End");
+    await guest.keyboard.insertText("・行動食");
+    await expect(editor(page)).toContainText("行動食");
+    await editor(page).click();
+    await page.keyboard.press("Home");
+    await page.keyboard.insertText("集合 9:00 ");
+    await expect(editor(guest)).toContainText("集合 9:00");
+    await expect(editor(view)).toContainText("集合 9:00");
+    await guest.reload();
+    await expect(editor(guest)).toContainText("行動食");
+    await expect(editor(guest)).toContainText("集合 9:00");
+
+    // Pause one PUT after it has been signed so both edits use the same base.
+    let allowPut!: () => void;
+    let gotPut!: () => void;
+    const held = new Promise<void>((resolve) => { gotPut = resolve; });
+    const released = new Promise<void>((resolve) => { allowPut = resolve; });
+    await guest.route("**/api/v1/shared-sheets/*", async (route) => {
+      if (route.request().method() === "PUT") {
+        gotPut();
+        await released;
+      }
+      await route.continue();
+    });
+    await editor(guest).click();
+    await guest.keyboard.press("End");
+    await guest.keyboard.insertText("ゲストの追記");
+    await held;
+    await editor(page).click();
+    await page.keyboard.press("End");
+    await page.keyboard.insertText("所有者の追記");
+    await expect(page.locator("#sync-status")).toHaveText("同期済み");
+    allowPut();
+    await expect(guest.locator("#dialog")).toContainText("ゲストの追記");
+    await expect(guest.locator("#dialog")).toContainText("所有者の追記");
+    await expect(guest.locator("#dialog")).toBeVisible();
+
+    await openMenu(page);
+    await page.getByRole("button", { name: "このシートを共有" }).click();
+    await page.getByRole("button", { name: "閲覧用リンクを失効" }).click();
+    await view.reload();
+    await expect(view.getByText("共有シートを開けませんでした。")).toBeVisible();
+  } finally {
+    await Promise.all([reader.close(), collaborator.close()]);
+  }
+});
+
+test("a failed sheet save keeps work in place and an online retry saves it before switching", async ({ page }) => {
+  await register(page);
+  await selectSheet(page, "白紙のシートを追加");
+  await expect(page.locator("#sheet-home")).toBeVisible();
+  const route = "**/api/v1/sheets/*";
+  await page.route(route, async (request) => {
+    if (request.request().method() === "PUT") await request.abort("internetdisconnected");
+    else await request.continue();
+  });
+  await editor(page).fill("接続が戻ったら保存するメモ");
+  await page.locator("#sheet-home").click();
+  await expect(page.getByText("切り替える前に、このシートの同期を完了してください。")).toBeVisible();
+  await expect(editor(page)).toHaveText("接続が戻ったら保存するメモ");
+  await expect(page.locator("#sheet-home")).toBeVisible();
+
+  await page.unroute(route);
+  await page.locator("#sheet-home").click();
+  await expect(page.locator("#sheet-home")).toBeHidden();
+  await expect(editor(page)).toHaveText("");
+  await selectSheet(page, "接続が戻ったら保存するメモ");
+  await expect(editor(page)).toHaveText("接続が戻ったら保存するメモ");
+});
