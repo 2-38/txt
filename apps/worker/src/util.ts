@@ -56,10 +56,7 @@ export function toHex(bytes: Uint8Array): string {
  * JSON, 413 when the body exceeds the limit (including for streaming bodies,
  * where Content-Length is not reliable).
  */
-export async function readJson<T = Record<string, unknown>>(
-  request: Request,
-  maxBytes: number,
-): Promise<T> {
+export async function readBoundedBody(request: Request, maxBytes: number): Promise<Uint8Array<ArrayBuffer>> {
   const contentLength = request.headers.get("content-length");
   if (contentLength !== null && Number(contentLength) > maxBytes) {
     throw new ApiError(413, "PAYLOAD_TOO_LARGE", "request body too large");
@@ -85,9 +82,17 @@ export async function readJson<T = Record<string, unknown>>(
       reader.releaseLock();
     }
   }
+  return bytes.subarray(0, length);
+}
+
+export async function readJson<T = Record<string, unknown>>(
+  request: Request,
+  maxBytes: number,
+): Promise<T> {
+  const bytes = await readBoundedBody(request, maxBytes);
   let parsed: unknown;
   try {
-    parsed = JSON.parse(new TextDecoder().decode(bytes.subarray(0, length)));
+    parsed = JSON.parse(new TextDecoder().decode(bytes));
   } catch {
     throw badRequest("body must be valid JSON");
   }

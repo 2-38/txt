@@ -35,6 +35,53 @@ const EN: Record<string, string> = {
   スキップ: "Skip",
   閉じる: "Close",
 
+  シート: "Sheets",
+  メイン: "Main",
+  追加シート: "Extra sheet",
+  "追加シート {number}": "Extra sheet {number}",
+  "‹ メイン": "‹ Main",
+  "{sheet}を編集中。メインに戻る": "Editing {sheet}. Return to Main",
+  白紙のシート: "Blank sheet",
+  白紙のシートを追加: "Add blank sheet",
+  "追加 {count} / {limit} 枚 · 非表示 {hidden} 枚": "{count} / {limit} extra sheets · {hidden} hidden",
+  "追加シートが上限に達しています。非表示のシートも上限に含まれます。": "The extra-sheet limit has been reached. Hidden sheets count toward this limit.",
+  "別のタブの下書きをこのタブに取り込みますか。": "Import the draft from another tab into this one?",
+  取り込まない: "Skip import",
+  復元点から戻す: "Restore from checkpoint",
+  復元するシートを選ぶ: "Choose a sheet to restore",
+  "現在の内容を復元点に置き換え、このシートの共有リンクを失効します。": "Restore this content and revoke the sheet’s share links.",
+  "保存日時 {date} · 添付 {count} 件": "Saved {date} · {count} attachments",
+  この内容に戻す: "Restore this content",
+  "シートを復元できませんでした。": "Couldn't restore the sheet.",
+  シートを整理: "Organize sheets",
+  編集中: "Current sheet",
+  "再表示 · {sheet}": "Show · {sheet}",
+  "非表示 · {sheet}": "Hide · {sheet}",
+  "非表示にしたシートは、ここから再表示できます。": "You can show hidden sheets again here.",
+  "シートを開けませんでした。": "Couldn't open the sheet.",
+  "切り替える前に、このシートの同期を完了してください。": "Finish syncing this sheet before switching.",
+
+  共有されたメモ: "Shared note",
+  追加シートとして取り込む: "Import as a sheet",
+  取り込む: "Import",
+  このシートを共有: "Share this sheet",
+  "リンクを持つ人は、このシートを開けます。共同編集用リンクを作ると現在の内容を復元点に保存します。": "Anyone with the link can open this sheet. Creating an edit link saves a checkpoint of the current content.",
+  閲覧用リンクを作成: "Create view link",
+  共同編集用リンクを作成: "Create edit link",
+  閲覧用リンクを失効: "Revoke view link",
+  共同編集用リンクを失効: "Revoke edit link",
+  "以前のリンクは失効します。": "This replaces the previous link.",
+  "リンクを失効しました。": "Link revoked.",
+  閲覧用リンク: "View link",
+  共同編集用リンク: "Edit link",
+  共有リンク: "Share link",
+  "共有リンクの操作を完了できませんでした。": "Couldn't complete the share link operation.",
+  "共有リンクを確認してください。": "Check the share link.",
+  "共有シートを開けませんでした。": "Couldn't open the shared sheet.",
+  "リンクが有効か、通信と端末の時刻を確認してください。": "Check the link, your connection, and this device's clock.",
+  "閲覧専用 · 閉じる": "View only · Close",
+  "共同編集 · 閉じる": "Editing together · Close",
+
   // Gate / auth
   "メールアドレスなしで、1枚のテキストを。": "One sheet of text, no email address.",
   "パスキーで暗号化された、あなた専用の1枚です。本文と添付は端末で暗号化され、サーバーには暗号文だけが保存されます。":
@@ -300,7 +347,7 @@ export function t(source: string, params?: Record<string, string>): string {
   let text = current === "en" ? (EN[source] ?? source) : source;
   if (params) {
     for (const [name, value] of Object.entries(params)) {
-      text = text.replaceAll(`{${name}}`, value);
+      text = text.replaceAll(`{${name}}`, () => value);
     }
   }
   return text;
@@ -348,6 +395,9 @@ export function applyStaticLocale(): void {
   const setAttr = (selector: string, name: string, value: string) => {
     document.querySelector(selector)?.setAttribute(name, value);
   };
+  setText("#link-title", t("共有されたメモ"));
+  setText("#link-import", t("追加シートとして取り込む"));
+  setText("#link-close", t("閉じる"));
   setText(".empty-hint", t("ここから書く。自動で保存されます。"));
   setAttr("#editor-host", "aria-label", t("テキスト"));
   setAttr("#attach-button", "title", t("添付"));

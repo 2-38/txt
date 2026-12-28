@@ -15,6 +15,10 @@ import {
   serializeDocument,
   validateDocument,
 } from "../../../../packages/protocol/src/document.ts";
+import { deriveSheetRoot } from "../../../../packages/protocol/src/crypto.ts";
+import { isSheetLink, openSheetLink } from "../../../../packages/protocol/src/sheet-link.ts";
+import { openShareURL, prepareShareURL } from "../../../../packages/protocol/src/sheet-share.ts";
+import type { ShareMode, SheetShare } from "../../../../packages/protocol/src/sheet-share.ts";
 import type { DocumentModel, MediaInfo } from "../../../../packages/protocol/src/document.ts";
 import {
   buildArchiveMeta,
@@ -33,7 +37,7 @@ import type {
 } from "./api.ts";
 import { CryptoBridge } from "./crypto-bridge.ts";
 import { debugHookAllowed } from "./debug-hook.ts";
-import { clearAccountDrafts, clearDraft, loadDraft } from "./drafts.ts";
+import { clearAccountDrafts, clearDraft, loadDraft, tabId } from "./drafts.ts";
 import {
   forgetAllKeptVaultKeys,
   forgetKeptVaultKey,
@@ -74,6 +78,9 @@ import { applyStaticLocale, localeTag, setLocale, t } from "./i18n.ts";
 
 const elements = {
   app: must<HTMLElement>("app"),
+  linkPreview: must<HTMLElement>("link-preview"),
+  linkText: must<HTMLElement>("link-text"),
+  linkImport: must<HTMLButtonElement>("link-import"),
   editorHost: must<HTMLElement>("editor-host"),
   gate: must<HTMLElement>("gate"),
   gateTitle: must<HTMLElement>("gate-title"),
@@ -83,6 +90,7 @@ const elements = {
   gateFootnote: must<HTMLElement>("gate-footnote"),
   recoveryInput: must<HTMLTextAreaElement>("recovery-input"),
   recoverySubmit: must<HTMLButtonElement>("recovery-submit"),
+  sheetHome: must<HTMLButtonElement>("sheet-home"),
   attachButton: must<HTMLButtonElement>("attach-button"),
   moreButton: must<HTMLButtonElement>("more-button"),
   controls: must<HTMLElement>("controls"),
@@ -133,7 +141,12 @@ interface AppState {
   sync: SyncEngine | null;
   document: DocumentModel;
   documentId: string;
+  mainDocumentId?: string;
+  sheetId?: string;
+  guest?: { share: SheetShare; mode: ShareMode };
   sessionGeneration: number;
+  switchingSheet?: boolean;
+  pendingImport?: DocumentModel | null;
   serviceWorkerReady: boolean;
   swGeneration: number;
   attaching: Map<string, AttachEntry>;
@@ -242,6 +255,12 @@ function showApp(): void {
   elements.gateDetails.open = false;
   elements.app.hidden = false;
   elements.controls.hidden = false;
+  const guest = state.guest;
+  elements.attachButton.hidden = !!guest;
+  elements.moreButton.hidden = !!guest;
+  updateSheetControl();
+  elements.editorHost.setAttribute("aria-readonly", String(guest?.mode === "read"));
+  elements.editorHost.setAttribute("aria-label", state.sheetId === undefined ? t("テキスト") : t("追加シート"));
   updateEmptyHint();
   if (!elements.gate.hidden) {
     elements.gate.inert = true;
@@ -263,7 +282,7 @@ let dismissCoach: (() => void) | null = null;
 function updateEmptyHint(): void {
   const editor = state.editor;
   elements.emptyHint.hidden =
-    !editor || !editor.isSafePoint() || !editor.isEmpty;
+    state.guest?.mode === "read" || !editor || !editor.isSafePoint() || !editor.isEmpty;
 }
 
 /* ------------------------------------------------------------------ */
@@ -768,6 +787,7 @@ async function materializeImage(
     try {
       const blob = await fetchDecrypted({
         mediaId,
+        share: state.guest?.share,
         info,
         documentId: state.documentId,
         bridge,
@@ -794,7 +814,7 @@ async function materializeImage(
 /* ------------------------------------------------------------------ */
 
 async function attachFiles(files: File[], position: number): Promise<void> {
-  if (!state.bridge || !state.unlocked || !state.editor) return;
+  if (!state.bridge || !state.unlocked || !state.editor || state.switchingSheet || state.guest) return;
   const generation = state.sessionGeneration;
   for (const file of files) {
     if (generation !== state.sessionGeneration || !state.bridge || !state.editor) return;
@@ -817,6 +837,7 @@ async function attachFiles(files: File[], position: number): Promise<void> {
         file,
         kind,
         documentId: state.documentId,
+        sheetId: state.sheetId,
         bridge: state.bridge,
         signal: controller.signal,
         onStarted: (mediaId) => {
@@ -954,13 +975,20 @@ function markStorage(): Storage | null {
 type LoadedDocument = { data: DocumentResponse; etag?: string };
 
 /** An unconditional read of the stored copy (no validator, so never a 304). */
-async function readDocument(): Promise<LoadedDocument> {
-  const loaded = await api.document();
-  if (!loaded.data) throw new Error(t("文書を取得できません。"));
+async function readDocument(sheetId?: string, share?: SheetShare): Promise<LoadedDocument> {
+  const loaded = await (share ? api.document(undefined, undefined, share)
+    : sheetId === undefined ? api.document() : api.document(undefined, sheetId));
+  if (!loaded.data || (sheetId !== undefined && loaded.data.documentId !== sheetId)) throw new Error(t("文書を取得できません。"));
   return { data: loaded.data, etag: loaded.etag };
 }
 
-async function startSession(vault: UnlockedVault, acceptOlderCopy = false): Promise<void> {
+async function startSession(
+  vault: UnlockedVault,
+  acceptOlderCopy = false,
+  selected?: { sheetId?: string; first: LoadedDocument; guest?: { share: SheetShare; mode: ShareMode } },
+): Promise<void> {
+  const sheetId = selected?.sheetId;
+  const guest = selected?.guest;
   state.sessionGeneration += 1;
   const generation = state.sessionGeneration;
   serviceWorkerBridge?.reset();
@@ -970,7 +998,7 @@ async function startSession(vault: UnlockedVault, acceptOlderCopy = false): Prom
 
   try {
     setSyncState("saving", t("読み込み中"));
-    await api.session();
+    if (!selected) await api.session();
     if (generation !== state.sessionGeneration) return;
     const bridge = new CryptoBridge(cryptoWorkerUrl());
     startedBridge = bridge;
@@ -979,24 +1007,35 @@ async function startSession(vault: UnlockedVault, acceptOlderCopy = false): Prom
     // The document payload carries the real documentId; load it before unlocking
     // the workers so the AAD matches. This must be an unconditional fetch: a
     // 304 from a stale validator would leave us without a payload to decrypt.
-    let first = await readDocument();
+    let first = selected?.first ?? await readDocument(sheetId);
     if (generation !== state.sessionGeneration) { bridge.lock(); return; }
+    if (first.data.accountId !== vault.accountId) throw new Error(t("文書を取得できません。"));
     state.documentId = first.data.documentId;
+    if (sheetId === undefined && !guest) state.mainDocumentId = first.data.documentId;
+    state.sheetId = sheetId;
+    state.guest = guest;
     if (window.__txtDebug) window.__txtDebug.step = "session:document-done";
 
-    await bridge.unlock({
-      vaultKey: vault.vaultKey,
-      accountId: vault.accountId,
-      documentId: state.documentId,
-      keyVersion: first.data.keyVersion,
-    });
+    const key = sheetId !== undefined && !guest
+      ? await deriveSheetRoot(vault.vaultKey, vault.accountId, state.documentId, first.data.keyVersion)
+      : vault.vaultKey;
+    try {
+      await bridge.unlock({
+        vaultKey: key,
+        accountId: vault.accountId,
+        documentId: state.documentId,
+        keyVersion: first.data.keyVersion,
+      });
+    } finally {
+      if (key !== vault.vaultKey) key.fill(0);
+    }
     if (generation !== state.sessionGeneration) { bridge.lock(); return; }
     if (window.__txtDebug) window.__txtDebug.step = "session:unlocked";
 
     // Keep the vault on this device so the next visit does not require a passkey
     // ceremony (spec §6.4). The wrapped key is re-derived per document, so a
     // failure here never blocks the session that is already unlocked.
-    try {
+    if (!selected) try {
       const expiresAt = await keepVaultKey({
         accountId: vault.accountId,
         documentId: state.documentId,
@@ -1026,7 +1065,7 @@ async function startSession(vault: UnlockedVault, acceptOlderCopy = false): Prom
     // Rollback detection (spec §10.4). The copy has just been decrypted, so
     // its encryptedRevision is authenticated: refuse one older than this
     // device has already opened, unless the user just chose to open it.
-    const revisions = new RevisionGuard(first.data.documentId, markStorage(), navigator.locks ?? null);
+    const revisions = new RevisionGuard(guest ? `shared:${first.data.documentId}` : first.data.documentId, markStorage(), navigator.locks ?? null);
     if (acceptOlderCopy) revisions.reset(first.data.encryptedRevision);
     if (!revisions.accepts(first.data.encryptedRevision)) {
       // Another tab of this browser may have saved while that read was in
@@ -1035,7 +1074,7 @@ async function startSession(vault: UnlockedVault, acceptOlderCopy = false): Prom
       // Judged against the mark as it is now, before the read is sent: the
       // same race must not be able to raise the alarm on the second read.
       const knownBeforeReread = revisions.current();
-      const again = await readDocument();
+      const again = await readDocument(sheetId, guest?.share);
       const reopened = again.data.documentId === first.data.documentId ? await open(again) : null;
       if (generation !== state.sessionGeneration) { bridge.lock(); return; }
       if (!reopened || !revisions.accepts(again.data.encryptedRevision, knownBeforeReread)) {
@@ -1065,6 +1104,7 @@ async function startSession(vault: UnlockedVault, acceptOlderCopy = false): Prom
       elements.editorHost,
       {
         onCommittedChange: () => {
+          if (state.guest?.mode === "read") return;
           if (state.editor?.isComposing) {
             elements.emptyHint.hidden = true;
             state.sync?.noteComposingChange();
@@ -1074,6 +1114,7 @@ async function startSession(vault: UnlockedVault, acceptOlderCopy = false): Prom
           state.sync?.noteCommittedChange();
         },
         onCompositionState: (compositionState) => {
+          if (state.guest?.mode === "read") return;
           if (compositionState === "idle") {
             // Committed input after composition: resume the normal schedule.
             updateEmptyHint();
@@ -1091,11 +1132,13 @@ async function startSession(vault: UnlockedVault, acceptOlderCopy = false): Prom
     );
     state.editor = editor;
   }
+  editor.setEditable(guest?.mode !== "read");
   editor.replaceDocument(document);
   // The editor resolves media metadata through `state.document`; it must hold
   // the freshly decrypted model *before* the editor builds its node views.
   state.document = document;
 
+  const draftSceneId = guest?.mode === "edit" ? `shared:${tabId()}` : undefined;
   const sync = new SyncEngine({
     bridge,
     callbacks: {
@@ -1126,6 +1169,7 @@ async function startSession(vault: UnlockedVault, acceptOlderCopy = false): Prom
         // must not revive a block whose media is no longer in the document
         // (spec §9.7).
         state.editor?.applyRemoteDocument(remote);
+        if (state.sheetId !== undefined) updateSheetControl();
         updateEmptyHint();
         if (info?.archivedReset) {
           toast(t("別端末で保管して白紙に戻されました。"));
@@ -1133,7 +1177,7 @@ async function startSession(vault: UnlockedVault, acceptOlderCopy = false): Prom
         // A remote copy that carried unreferenced media entries was opened with
         // them dropped; persist the repaired model so the stored document stops
         // being broken for every other client (spec §8).
-        if (bridge.lastDroppedMediaIds.length > 0) {
+        if (guest?.mode !== "read" && bridge.lastDroppedMediaIds.length > 0) {
           sync.noteCommittedChange({ force: true });
         }
       },
@@ -1141,6 +1185,7 @@ async function startSession(vault: UnlockedVault, acceptOlderCopy = false): Prom
         if (generation !== state.sessionGeneration) return;
         setSyncState(nextState, detail);
         if (nextState === "saved") {
+          if (state.sheetId !== undefined) updateSheetControl();
           for (const img of elements.editorHost.querySelectorAll<HTMLImageElement>("img[data-sw-media]")) {
             const mediaId = img.dataset.swMedia!;
             const info = mediaInfo(mediaId);
@@ -1158,6 +1203,9 @@ async function startSession(vault: UnlockedVault, acceptOlderCopy = false): Prom
     accountId: vault.accountId,
     documentId: state.documentId,
     keyVersion: first.data.keyVersion,
+    sheetId,
+    share: guest?.share,
+    draftSceneId,
     vaultKey: vault.vaultKey,
     // The engine must start from the loaded revision; otherwise the first save
     // races against an unknown base and 412s (spec §10.2).
@@ -1171,10 +1219,12 @@ async function startSession(vault: UnlockedVault, acceptOlderCopy = false): Prom
   // Local draft recovery (§9.6, §10.6): a draft is only meaningful when it
   // holds input the server does not have yet. Committed snapshots are dropped
   // once saved, so anything left here is either unsynced or provisional.
-  const draft = await loadDraft({
+  const draft = guest?.mode === "read" ? null : await loadDraft({
     vaultKey: vault.vaultKey,
     accountId: vault.accountId,
     documentId: state.documentId,
+    sceneId: draftSceneId,
+    sharedFallback: guest?.mode === "edit",
     keyVersion: vault.keyVersion,
   });
   if (generation !== state.sessionGeneration) return;
@@ -1191,8 +1241,9 @@ async function startSession(vault: UnlockedVault, acceptOlderCopy = false): Prom
       recovered = null;
     }
   }
+  const draftFromOtherTab = Boolean(draftSceneId && draft && draft.sceneId !== draftSceneId);
   if (draft && recovered && normalizedEqual(recovered, document)) {
-    await clearDraft({ accountId: vault.accountId, documentId: state.documentId });
+    if (!draftFromOtherTab) await clearDraft({ accountId: vault.accountId, documentId: state.documentId, sceneId: draftSceneId });
     if (generation !== state.sessionGeneration) return;
   } else if (draft) {
     // The question must be answered. Leaving it open (Escape, the Back
@@ -1202,10 +1253,10 @@ async function startSession(vault: UnlockedVault, acceptOlderCopy = false): Prom
     while (decision !== "accept" && decision !== "discard") {
       decision = await showDialog({
         title: draft.provisional ? t("未確定の入力が残っています") : t("未同期の入力が残っています"),
-        body: t("前回の続きがあります。採用しますか。"),
+        body: draftFromOtherTab ? t("別のタブの下書きをこのタブに取り込みますか。") : t("前回の続きがあります。採用しますか。"),
         actions: [
           { label: t("採用する"), value: "accept", primary: true },
-          { label: t("破棄する"), value: "discard", primary: false },
+          { label: draftFromOtherTab ? t("取り込まない") : t("破棄する"), value: "discard", primary: false },
         ],
       });
       if (generation !== state.sessionGeneration) return;
@@ -1231,10 +1282,11 @@ async function startSession(vault: UnlockedVault, acceptOlderCopy = false): Prom
       } catch {
         toast(t("保存済みの下書きを読み込めませんでした。"));
       }
-    } else if (decision === "discard") {
+    } else if (decision === "discard" && !draftFromOtherTab) {
       await clearDraft({
         accountId: vault.accountId,
         documentId: state.documentId,
+        sceneId: draftSceneId,
       });
     }
   }
@@ -1245,7 +1297,7 @@ async function startSession(vault: UnlockedVault, acceptOlderCopy = false): Prom
   // document; otherwise the stored copy stays broken forever. This runs after
   // the draft question, so the repair can never overwrite a draft that is
   // still waiting for an answer; an adopted draft is already being saved.
-  if (bridge.lastDroppedMediaIds.length > 0 && !draftAdopted) {
+  if (guest?.mode !== "read" && bridge.lastDroppedMediaIds.length > 0 && !draftAdopted) {
     toast(t("添付情報の整合性を修復しました。"), 4000);
     sync.noteCommittedChange({ force: true });
   }
@@ -1257,7 +1309,9 @@ async function startSession(vault: UnlockedVault, acceptOlderCopy = false): Prom
   sync.start();
   showApp();
   if (!draftAdopted && bridge.lastDroppedMediaIds.length === 0) setSyncState("idle");
-  editor.focus();
+  if (selected) (sheetId === undefined && !guest ? elements.moreButton : elements.sheetHome).focus();
+  else if (state.pendingImport) void offerImport();
+  else editor.focus();
   } catch (error) {
     // A failed start leaves nothing unlocked behind the error gate: not the
     // worker that was handed the VaultKey, and — when the failure came after
@@ -1268,15 +1322,23 @@ async function startSession(vault: UnlockedVault, acceptOlderCopy = false): Prom
     // A failed start must never present as an empty document.
     if (window.__txtDebug) window.__txtDebug.lastError = `${(error as Error).name}: ${(error as Error).message}`;
     setSyncState("decrypt-failed", t("内容を開けません。データは変更していません。"));
+    if (guest) {
+      showGuestError();
+      return;
+    }
     if (error instanceof RollbackError) {
+      const retryOpen = async (accept: boolean): Promise<void> => {
+        const target = selected ? { sheetId, first: await readDocument(sheetId) } : undefined;
+        if (generation === state.sessionGeneration) await startSession(vault, accept, target);
+      };
       // Not an error to retry blindly: the user decides whether the older
       // copy is expected (a restore they know about) or not.
       showGate({
         title: t("以前より古い内容です"),
         body: t("{message}。データは変更していません。", { message: error.message }),
         actions: [
-          { label: t("もう一度試す"), onClick: () => void startSession(vault).catch(reportAuthError) },
-          { label: t("この古い版を開く"), primary: false, onClick: () => void startSession(vault, true).catch(reportAuthError) },
+          { label: t("もう一度試す"), onClick: () => void retryOpen(false).catch(reportAuthError) },
+          { label: t("この古い版を開く"), primary: false, onClick: () => void retryOpen(true).catch(reportAuthError) },
         ],
         error: true,
       });
@@ -1286,6 +1348,10 @@ async function startSession(vault: UnlockedVault, acceptOlderCopy = false): Prom
       title: t("開けませんでした"),
       body: t("{message}。データは変更していません。", { message: (error as Error).message }),
       actions: [
+        ...(sheetId === undefined ? [] : [
+          { label: t("復元点から戻す"), onClick: () => void restoreSheet(vault, sheetId) },
+          { label: t("メイン"), primary: false, onClick: () => void startSession(vault).catch(reportAuthError) },
+        ]),
         { label: t("もう一度試す"), onClick: () => void unlockFlow() },
         { label: t("復旧キーで開く"), primary: false, onClick: () => {
           elements.gateDetails.hidden = false;
@@ -1325,6 +1391,7 @@ async function setupServiceWorker(vault: UnlockedVault): Promise<void> {
       sessionGeneration: swGeneration,
       accountId: vault.accountId,
       documentId: state.documentId,
+      share: state.guest?.share,
       media: combinedServiceWorkerMedia(),
     });
     await mediaReady;
@@ -1395,6 +1462,10 @@ function releaseSession(): void {
   state.bridge?.lock();
   state.bridge = null;
   state.unlocked = null;
+  state.guest = undefined;
+  state.sheetId = undefined;
+  updateSheetControl();
+  state.pendingImport = null;
   // Nothing typed or shown while unlocked stays in the DOM behind the gate.
   abandonDialogs();
   elements.recoveryInput.value = "";
@@ -2235,6 +2306,205 @@ async function prepareOnce<T>(action: string, work: () => Promise<T>): Promise<{
   }
 }
 
+function updateSheetControl(): void {
+  const { sheetHome } = elements;
+  const { guest, sheetId, editor } = state;
+  sheetHome.hidden = sheetId === undefined && !guest;
+  if (guest) {
+    const label = guest.mode === "read" ? t("閲覧専用 · 閉じる") : t("共同編集 · 閉じる");
+    sheetHome.textContent = label;
+    sheetHome.setAttribute("aria-label", label);
+  } else if (sheetId !== undefined && editor) {
+    const heading = sheetHeading(editor.toDocumentModel(state.document.media));
+    const name = document.createElement("span");
+    name.className = "sheet-home-name";
+    name.textContent = heading;
+    sheetHome.replaceChildren(t("‹ メイン"), name);
+    sheetHome.setAttribute("aria-label", t("{sheet}を編集中。メインに戻る", { sheet: heading }));
+  } else {
+    sheetHome.replaceChildren();
+    sheetHome.removeAttribute("aria-label");
+  }
+}
+
+function sheetHeading(model: DocumentModel): string {
+  return buildArchiveMeta(model, 0).preview
+    || (Object.keys(model.media).length > 0 ? t("添付") : t("白紙のシート"));
+}
+
+async function readSheetHeading(id: string, vault: UnlockedVault): Promise<string> {
+  const { data } = await readDocument(id);
+  if (data.accountId !== vault.accountId || state.unlocked !== vault) throw new Error("session changed");
+  const bridge = new CryptoBridge(cryptoWorkerUrl());
+  try {
+    const root = await deriveSheetRoot(vault.vaultKey, vault.accountId, id, data.keyVersion);
+    try {
+      await bridge.unlock({ vaultKey: root, accountId: vault.accountId, documentId: id, keyVersion: data.keyVersion });
+    } finally {
+      root.fill(0);
+    }
+    return sheetHeading(await bridge.decryptDocument(data));
+  } finally {
+    bridge.lock();
+  }
+}
+
+async function createSheet(vault: UnlockedVault, model: DocumentModel): Promise<string> {
+  const id = crypto.randomUUID();
+  const mutationId = crypto.randomUUID();
+  const bridge = new CryptoBridge(cryptoWorkerUrl());
+  const keyVersion = vault.keyVersion;
+  try {
+    const root = await deriveSheetRoot(vault.vaultKey, vault.accountId, id, keyVersion);
+    try {
+      await bridge.unlock({ vaultKey: root, accountId: vault.accountId, documentId: id, keyVersion });
+    } finally {
+      root.fill(0);
+    }
+    const initial = { mutationId, encryptedRevision: 0, formatVersion: 1, keyVersion };
+    const encrypted = await bridge.encryptDocument({
+      ...initial,
+      document: model,
+      documentJson: serializeDocument(model),
+    });
+    if (state.unlocked !== vault) throw new Error("session changed");
+    const payload = { ...initial, ...encrypted, referencedMediaIds: [] };
+    try {
+      await api.createSheet(id, payload);
+    } catch (error) {
+      if (error instanceof ApiRequestError || state.unlocked !== vault) throw error;
+      await api.createSheet(id, payload);
+    }
+    return id;
+  } finally {
+    bridge.lock();
+  }
+}
+
+
+async function switchSheet(target: string | undefined | DocumentModel): Promise<void> {
+  const { unlocked: vault, sync, editor, sessionGeneration: generation } = state;
+  if (!vault || !sync || !editor || state.switchingSheet) return;
+  if (!editor.isSafePoint()) {
+    toast(t("文字入力を確定してからやり直してください。"));
+    return;
+  }
+  if (state.attaching.size > 0) {
+    toast(t("添付のアップロード中は実行できません"));
+    return;
+  }
+  state.switchingSheet = true;
+  elements.app.inert = true;
+  try {
+    if (!await sync.saveBeforeSwitch()) {
+      toast(t("切り替える前に、このシートの同期を完了してください。"));
+      return;
+    }
+    if (generation !== state.sessionGeneration) return;
+    const sheetId = typeof target === "object" ? await createSheet(vault, target) : target;
+    if (target === state.pendingImport) state.pendingImport = null;
+    if (generation !== state.sessionGeneration) return;
+    const first = await readDocument(sheetId);
+    if (generation !== state.sessionGeneration) return;
+    releaseSession();
+    elements.app.inert = true;
+    await startSession(vault, false, { sheetId, first });
+  } catch (error) {
+    toast(error instanceof ApiRequestError && error.code === "SHEET_LIMIT"
+      ? t("追加シートが上限に達しています。非表示のシートも上限に含まれます。")
+      : t("シートを開けませんでした。"));
+  } finally {
+    state.switchingSheet = false;
+    elements.app.inert = false;
+    if (state.unlocked) {
+      (state.sheetId === undefined ? elements.moreButton : elements.sheetHome).focus();
+    }
+  }
+}
+
+async function showSheets(organizing: boolean | "restore" = false): Promise<void> {
+  const vault = state.unlocked;
+  const generation = state.sessionGeneration;
+  if (!vault) return;
+  try {
+    const prepared = await prepareOnce("sheets", async () => {
+      const list = await api.sheets();
+      const rows = await Promise.all(list.sheets.map(async ({ id, hidden, hasRecovery }, index) => ({
+        id,
+        hidden,
+        hasRecovery,
+        heading: await readSheetHeading(id, vault).catch(() => t("追加シート {number}", { number: String(index + 1) })),
+      })));
+      return { rows, limit: list.limit };
+    });
+    if (!prepared || generation !== state.sessionGeneration) return;
+    const { rows, limit } = prepared.value;
+    const actions: DialogAction[] = organizing === "restore"
+      ? rows.filter(({ hasRecovery }) => hasRecovery).map(({ id, heading }) => ({ label: heading, value: id }))
+      : organizing
+      ? rows.map(({ id, hidden, heading }) => ({
+        label: hidden ? t("再表示 · {sheet}", { sheet: heading }) : t("非表示 · {sheet}", { sheet: heading }),
+        value: id,
+      }))
+      : [
+        { label: t("メイン"), value: "sheet-open:main", hint: state.sheetId === undefined ? t("編集中") : undefined },
+        ...rows.filter(({ hidden, id }) => !hidden || id === state.sheetId).map(({ id, heading }) => ({
+          label: heading, value: `sheet-open:${id}`, hint: id === state.sheetId ? t("編集中") : undefined,
+        })),
+        { label: t("白紙のシートを追加"), value: "create", disabled: rows.length >= limit,
+          hint: rows.length >= limit ? t("追加シートが上限に達しています。非表示のシートも上限に含まれます。") : undefined, separatorBefore: true },
+        ...(rows.length > 0 ? [{ label: t("シートを整理"), value: "organize" }] : []),
+        ...(rows.some(({ hasRecovery }) => hasRecovery) ? [{ label: t("復元点から戻す"), value: "restore" }] : []),
+      ];
+    const decision = await showDialog({
+      title: organizing === "restore" ? t("復元するシートを選ぶ") : organizing ? t("シートを整理") : t("シート"),
+      body: organizing === "restore" ? "" : organizing
+        ? t("非表示にしたシートは、ここから再表示できます。")
+        : t("追加 {count} / {limit} 枚 · 非表示 {hidden} 枚", {
+          count: String(rows.length),
+          limit: String(limit),
+          hidden: String(rows.filter(({ hidden }) => hidden).length),
+        }),
+      actions,
+      variant: "menu",
+    });
+    if (generation !== state.sessionGeneration) return;
+    if (organizing === "restore") {
+      if (rows.some(({ id, hasRecovery }) => hasRecovery && id === decision)) await restoreSheet(vault, decision);
+    } else if (organizing) {
+      const entry = rows.find(({ id }) => id === decision);
+      if (entry) {
+        await api.setSheetHidden(entry.id, !entry.hidden);
+        if (generation === state.sessionGeneration) await showSheets(true);
+      }
+    } else if (decision === "create") {
+      await switchSheet(createEmptyDocument());
+    } else if (decision === "restore") {
+      await showSheets("restore");
+    } else if (decision === "organize") {
+      await showSheets(true);
+    } else if (decision.startsWith("sheet-open:")) {
+      const id = decision.slice("sheet-open:".length);
+      const target = id === "main" ? undefined : id;
+      if (target !== state.sheetId) await switchSheet(target);
+    }
+  } catch {
+    if (generation === state.sessionGeneration) toast(t("シートを開けませんでした。"));
+  }
+}
+
+elements.sheetHome.addEventListener("click", () => {
+  if (state.guest) {
+    if (!state.editor?.isSafePoint()) {
+      toast(t("文字入力を確定してからやり直してください。"));
+      return;
+    }
+    void state.sync?.persistDraftNow().finally(() => window.location.assign("/"));
+  } else {
+    void switchSheet(undefined);
+  }
+});
+
 async function showMoreMenu(): Promise<void> {
   const generation = state.sessionGeneration;
   const accountId = state.unlocked?.accountId;
@@ -2263,7 +2533,7 @@ async function showMoreMenu(): Promise<void> {
 
   let prefetchedArchives: ArchiveListResponse | null = null;
   let menuOpen = true;
-  if (typeof api.archives === "function") {
+  if (state.sheetId === undefined && typeof api.archives === "function") {
     void api
       .archives()
       .then((list) => {
@@ -2285,17 +2555,20 @@ async function showMoreMenu(): Promise<void> {
     title: t("その他"),
     body: kept
       ? t("この端末ではパスキーなしで開けます（{date} まで）。", { date: new Date(kept.expiresAt).toLocaleDateString(localeTag()) })
-      : t("この1枚に関する操作です。"),
+      : "",
     variant: "menu",
     actions: [
-      {
+      { label: t("シート"), value: "sheets" },
+      ...(state.sheetId ? [{ label: t("このシートを共有"), value: "share-sheet" }] : []),
+      ...(state.pendingImport ? [{ label: t("追加シートとして取り込む"), value: "import-sheet" }] : []),
+      ...(state.sheetId === undefined ? [{
         label: t("いまの1枚を保管して白紙にする"),
         value: "archive-reset",
-        icon: "archive",
+        icon: "archive" as const,
         disabled: archiveDisabledReason !== undefined,
         hint: archiveDisabledReason,
       },
-      { label: formatPastBackupsLabel(initialCount), value: "past-backups", icon: "history" },
+      { label: formatPastBackupsLabel(initialCount), value: "past-backups", icon: "history" as const }] : []),
       { label: keepLabel, value: kept ? "forget-device" : "keep-device", icon: "device" },
       { label: t("今すぐロック"), value: "lock-now", icon: "lock" },
       { label: t("パスキーを追加"), value: "add-passkey", icon: "key" },
@@ -2314,6 +2587,15 @@ async function showMoreMenu(): Promise<void> {
   menuOpen = false;
   if (!state.unlocked) return;
   switch (decision) {
+    case "share-sheet":
+      await manageSheetShare();
+      break;
+    case "import-sheet":
+      await offerImport();
+      break;
+    case "sheets":
+      await showSheets();
+      break;
     case "archive-reset":
       await archiveAndResetFlow();
       break;
@@ -2346,11 +2628,11 @@ async function showMoreMenu(): Promise<void> {
       }
       break;
     case "keep-device": {
-      if (!state.documentId) break;
+      if (!state.mainDocumentId) break;
       try {
         const expiresAt = await keepVaultKey({
           accountId: state.unlocked.accountId,
-          documentId: state.documentId,
+          documentId: state.mainDocumentId,
           keyVersion: state.unlocked.keyVersion,
           vaultKey: state.unlocked.vaultKey,
         });
@@ -2631,6 +2913,200 @@ async function boot(): Promise<void> {
   }
 }
 
+async function offerImport(): Promise<void> {
+  if (!state.pendingImport || !state.unlocked || state.guest) return;
+  const decision = await showDialog({
+    title: t("追加シートとして取り込む"),
+    body: textParagraph(extractPlainText(state.pendingImport), "link-preview-text"),
+    actions: [
+      { label: t("やめる"), value: "cancel" },
+      { label: t("取り込む"), value: "import", primary: true },
+    ],
+  });
+  if (decision === "import" && state.pendingImport) await switchSheet(state.pendingImport);
+  else if (decision === "cancel") state.pendingImport = null;
+}
+
+function showGuestError(): void {
+  showGate({
+    title: t("共有シートを開けませんでした。"),
+    body: t("リンクが有効か、通信と端末の時刻を確認してください。"),
+    actions: [{ label: t("もう一度試す"), onClick: () => window.location.reload() },
+      { label: t("閉じる"), primary: false, onClick: () => window.location.assign("/") }],
+    error: true,
+  });
+}
+
+async function bootLinkOrApp(): Promise<void> {
+  const hash = window.location.hash;
+  if (hash.startsWith("#share-v1=")) {
+    try {
+      const { share, root } = await openShareURL(hash);
+      const first = await readDocument(undefined, share);
+      const mode = first.data.shareMode;
+      if (mode !== "read" && mode !== "edit") throw new Error("invalid share mode");
+      await startSession({
+        accountId: first.data.accountId,
+        vaultKey: root,
+        keyVersion: first.data.keyVersion,
+        credentialId: "",
+      }, false, { first, guest: { share, mode } });
+    } catch {
+      showGuestError();
+    }
+    return;
+  }
+  if (!isSheetLink(hash)) {
+    await boot();
+    return;
+  }
+  try {
+    const text = (await openSheetLink(hash)).replace(/\r\n?/g, "\n");
+    const model: DocumentModel = { schemaVersion: 1, blocks: [{ id: crypto.randomUUID(), type: "text", text }], media: {} };
+    elements.linkText.textContent = text;
+    elements.gate.hidden = true;
+    elements.linkPreview.hidden = false;
+    elements.linkPreview.querySelector<HTMLElement>("h1")?.focus({ preventScroll: true });
+    elements.linkImport.addEventListener("click", () => {
+      state.pendingImport = model;
+      history.replaceState(null, "", "/");
+      elements.linkPreview.hidden = true;
+      elements.linkText.textContent = "";
+      void boot();
+    }, { once: true });
+  } catch {
+    showGuestError();
+  }
+}
+
+async function restoreSheet(vault: UnlockedVault, sheetId: string): Promise<void> {
+  const generation = state.sessionGeneration;
+  const sync = state.sync;
+  // Preserve any edits in the current sheet before performing a replacement.
+  if (state.switchingSheet || state.attaching.size > 0 || (state.editor && !state.editor.isSafePoint())) return;
+  state.switchingSheet = true;
+  elements.app.inert = true;
+  const bridge = new CryptoBridge(cryptoWorkerUrl());
+  try {
+    if (sync && !await sync.saveBeforeSwitch()) {
+      toast(t("切り替える前に、このシートの同期を完了してください。"));
+      return;
+    }
+    if (generation !== state.sessionGeneration) return;
+    const { document: checkpoint, currentEtag, nextRevision } = await api.sheetRecovery(sheetId);
+    if (checkpoint.documentId !== sheetId || checkpoint.accountId !== vault.accountId
+        || generation !== state.sessionGeneration) return;
+    const root = await deriveSheetRoot(vault.vaultKey, vault.accountId, sheetId, checkpoint.keyVersion);
+    try {
+      await bridge.unlock({ vaultKey: root, accountId: vault.accountId, documentId: sheetId, keyVersion: checkpoint.keyVersion });
+    } finally {
+      root.fill(0);
+    }
+    const recovered = await bridge.decryptDocument(checkpoint);
+    if (generation !== state.sessionGeneration) return;
+    const body = document.createElement("div");
+    body.append(textParagraph(t("現在の内容を復元点に置き換え、このシートの共有リンクを失効します。")));
+    body.append(textParagraph(t("保存日時 {date} · 添付 {count} 件", {
+      date: new Date(checkpoint.updatedAt).toLocaleString(localeTag()),
+      count: String(referencedMediaIds(recovered).length),
+    })));
+    body.append(textParagraph(extractPlainText(recovered), "link-preview-text"));
+    const decision = await showDialog({
+      title: t("復元点から戻す"),
+      body,
+      actions: [{ label: t("やめる"), value: "cancel" }, { label: t("この内容に戻す"), value: "restore", tone: "danger" }],
+    });
+    if (decision !== "restore" || generation !== state.sessionGeneration) return;
+    const mutationId = crypto.randomUUID();
+    const fields = { mutationId, encryptedRevision: nextRevision, formatVersion: checkpoint.formatVersion, keyVersion: checkpoint.keyVersion };
+    const encrypted = await bridge.encryptDocument({ ...fields, document: recovered, documentJson: serializeDocument(recovered) });
+    if (generation !== state.sessionGeneration) return;
+    await api.restoreSheet(sheetId, currentEtag, checkpoint.mutationId, {
+      ...fields, ...encrypted, referencedMediaIds: referencedMediaIds(recovered),
+    });
+    if (generation !== state.sessionGeneration) return;
+    const first = await readDocument(sheetId);
+    if (generation !== state.sessionGeneration) return;
+    releaseSession();
+    elements.app.inert = true;
+    await startSession(vault, false, { sheetId, first });
+  } catch {
+    toast(t("シートを復元できませんでした。"));
+  } finally {
+    bridge.lock();
+    state.switchingSheet = false;
+    elements.app.inert = false;
+    if (state.unlocked) (state.sheetId === undefined ? elements.moreButton : elements.sheetHome).focus();
+  }
+}
+
+async function manageSheetShare(): Promise<void> {
+  const { sheetId, unlocked: vault, sessionGeneration: generation } = state;
+  if (!sheetId || !vault || state.guest) return;
+  try {
+    const { modes } = await api.listShareModes(sheetId);
+    if (generation !== state.sessionGeneration) return;
+    const decision = await showDialog({
+      title: t("このシートを共有"),
+      body: t("リンクを持つ人は、このシートを開けます。共同編集用リンクを作ると現在の内容を復元点に保存します。"),
+      variant: "menu",
+      actions: [
+        { label: t("閲覧用リンクを作成"), value: "read", hint: modes.includes("read") ? t("以前のリンクは失効します。") : undefined },
+        { label: t("共同編集用リンクを作成"), value: "edit", hint: modes.includes("edit") ? t("以前のリンクは失効します。") : undefined },
+        ...(modes.includes("read") ? [{ label: t("閲覧用リンクを失効"), value: "revoke-read" }] : []),
+        ...(modes.includes("edit") ? [{ label: t("共同編集用リンクを失効"), value: "revoke-edit" }] : []),
+      ],
+    });
+    if (generation !== state.sessionGeneration) return;
+    if (decision === "revoke-read" || decision === "revoke-edit") {
+      await api.revokeShare(sheetId, decision === "revoke-read" ? "read" : "edit");
+      if (generation === state.sessionGeneration) toast(t("リンクを失効しました。"));
+      return;
+    }
+    if (decision !== "read" && decision !== "edit") return;
+    const root = await deriveSheetRoot(vault.vaultKey, vault.accountId, sheetId, vault.keyVersion);
+    let link: Awaited<ReturnType<typeof prepareShareURL>>;
+    try {
+      link = await prepareShareURL(window.location.origin, root);
+    } finally {
+      root.fill(0);
+    }
+    if (generation !== state.sessionGeneration) return;
+    let etag: string | undefined;
+    if (decision === "edit") {
+      if (!state.sync || !await state.sync.saveBeforeSwitch() || generation !== state.sessionGeneration) return;
+      const current = await readDocument(sheetId);
+      if (generation !== state.sessionGeneration || !state.bridge || current.data.accountId !== vault.accountId) return;
+      const confirmed = await state.bridge.decryptDocument(current.data);
+      if (referencedMediaIds(confirmed).join(",") !== current.data.referencedMediaIds.join(",")) {
+        throw new Error("sheet attachment references did not match");
+      }
+      etag = current.etag;
+      if (!etag) throw new Error("missing sheet validator");
+    }
+    if (generation !== state.sessionGeneration) return;
+    await api.publishShare(sheetId, decision, { id: link.id, publicKey: link.publicKey }, etag);
+    if (generation !== state.sessionGeneration) return;
+    const field = document.createElement("input");
+    field.className = "sheet-link-field";
+    field.type = "text";
+    field.readOnly = true;
+    field.value = link.url;
+    field.setAttribute("aria-label", t("共有リンク"));
+    const copy = await showDialog({
+      title: decision === "read" ? t("閲覧用リンク") : t("共同編集用リンク"),
+      body: field,
+      actions: [{ label: t("閉じる"), value: "cancel" }, { label: t("コピー"), value: "copy", primary: true }],
+    });
+    if (copy === "copy" && generation === state.sessionGeneration) {
+      await navigator.clipboard.writeText(link.url);
+      toast(t("リンクをコピーしました。"));
+    }
+  } catch {
+    if (generation === state.sessionGeneration) toast(t("共有リンクの操作を完了できませんでした。"));
+  }
+}
+
 declare global {
   interface Window {
     __txtDebug?: {
@@ -2658,7 +3134,7 @@ function cryptoWorkerUrl(): string {
 if (debugHookAllowed(window.location)) window.__txtDebug = { state };
 
 applyStaticLocale();
-void boot();
+void bootLinkOrApp();
 // Warm the editor chunk while the gate is shown; a failure here is retried
 // (and reported) by the unlock that needs it.
 void loadEditorModule().catch(() => undefined);

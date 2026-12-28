@@ -84,6 +84,7 @@ export async function startUpload(
     request: Request;
     accountId: string;
     documentId: string;
+    sheetId?: string;
     now: number;
   },
 ): Promise<{ media: MediaRow; partCount: number; replayed: boolean }> {
@@ -98,9 +99,9 @@ export async function startUpload(
   const { partCount } = planUpload(cipherBytes, chunkBytes);
 
   const existing = await env.DB.prepare(
-    `SELECT * FROM media WHERE document_id = ?1 AND client_upload_id = ?2`,
+    `SELECT * FROM media WHERE document_id = ?1 AND client_upload_id = ?2 AND sheet_id IS ?3`,
   )
-    .bind(options.documentId, clientUploadId)
+    .bind(options.documentId, clientUploadId, options.sheetId ?? null)
     .first<MediaRow>();
   if (existing) {
     if (
@@ -160,8 +161,8 @@ export async function startUpload(
     await env.DB.prepare(
       `INSERT INTO media
          (id, document_id, account_id, client_upload_id, object_key, cipher_bytes,
-          crypto_format, chunk_bytes, state, expires_at, created_at, reservation_held)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'creating', ?9, ?10, 1)`,
+          crypto_format, chunk_bytes, state, expires_at, created_at, reservation_held, sheet_id)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'creating', ?9, ?10, 1, ?11)`,
     )
       .bind(
         mediaId,
@@ -174,6 +175,7 @@ export async function startUpload(
         chunkBytes,
         options.now + UPLOAD_EXPIRY_MS,
         options.now,
+        options.sheetId ?? null,
       )
       .run();
   } catch {

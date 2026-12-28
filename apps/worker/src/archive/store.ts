@@ -393,7 +393,7 @@ export async function createArchiveAndReset(
     const pre = await env.DB.prepare(
       `SELECT COUNT(*) AS n FROM json_each(?1) j
          JOIN media m ON m.id = j.value
-        WHERE m.document_id = ?2 AND m.account_id = ?3 AND m.state = 'ready'`,
+        WHERE m.document_id = ?2 AND m.sheet_id IS NULL AND m.account_id = ?3 AND m.state = 'ready'`,
     )
       .bind(idsJson, row.id, accountId)
       .first<{ n: number }>();
@@ -430,7 +430,7 @@ export async function createArchiveAndReset(
           AND (SELECT COALESCE(SUM(body_bytes), 0) FROM document_archives WHERE account_id = ?2) + ?16 <= ?17
           AND (?18 = 0 OR (SELECT COUNT(*) FROM json_each(?19) j
                              JOIN media m ON m.id = j.value
-                            WHERE m.document_id = ?1 AND m.account_id = ?2
+                            WHERE m.document_id = ?1 AND m.sheet_id IS NULL AND m.account_id = ?2
                               AND m.state = 'ready') = ?18)`,
     ).bind(
       row.id,
@@ -495,7 +495,7 @@ export async function createArchiveAndReset(
           WHERE ${casGuard}
             AND ${archiveOwnedGuard}
             AND EXISTS (SELECT 1 FROM media m
-                         WHERE m.id = j.value AND m.document_id = ?1
+                         WHERE m.id = j.value AND m.document_id = ?1 AND m.sheet_id IS NULL
                            AND m.account_id = ?6 AND m.state = 'ready')`,
       ).bind(
         row.id,
@@ -532,7 +532,7 @@ export async function createArchiveAndReset(
   statements.push(
     env.DB.prepare(
       `UPDATE media SET unreferenced_at = COALESCE(unreferenced_at, ?10)
-        WHERE document_id = ?1 AND state = 'ready' AND ${casGuard} AND ${archiveOwnedGuard}
+        WHERE document_id = ?1 AND sheet_id IS NULL AND state = 'ready' AND ${casGuard} AND ${archiveOwnedGuard}
           AND id NOT IN (SELECT media_id FROM document_media WHERE document_id = ?1)
           AND id NOT IN (SELECT media_id FROM archive_media WHERE document_id = ?1)`,
     ).bind(
@@ -552,7 +552,7 @@ export async function createArchiveAndReset(
   statements.push(
     env.DB.prepare(
       `UPDATE media SET unreferenced_at = NULL
-        WHERE document_id = ?1 AND ${casGuard} AND ${archiveOwnedGuard}
+        WHERE document_id = ?1 AND sheet_id IS NULL AND ${casGuard} AND ${archiveOwnedGuard}
           AND (id IN (SELECT media_id FROM document_media WHERE document_id = ?1)
             OR id IN (SELECT media_id FROM archive_media WHERE document_id = ?1))`,
     ).bind(
@@ -617,7 +617,7 @@ export async function createArchiveAndReset(
       const readyNow = await env.DB.prepare(
         `SELECT COUNT(*) AS n FROM json_each(?1) j
            JOIN media m ON m.id = j.value
-          WHERE m.document_id = ?2 AND m.account_id = ?3 AND m.state = 'ready'`,
+          WHERE m.document_id = ?2 AND m.sheet_id IS NULL AND m.account_id = ?3 AND m.state = 'ready'`,
       )
         .bind(idsJson, row.id, accountId)
         .first<{ n: number }>();
@@ -776,7 +776,7 @@ export async function deleteArchive(
     ).bind(target.id, options.accountId),
     env.DB.prepare(
       `UPDATE media SET unreferenced_at = COALESCE(unreferenced_at, ?3)
-        WHERE document_id = ?1 AND account_id = ?2 AND state = 'ready'
+        WHERE document_id = ?1 AND sheet_id IS NULL AND account_id = ?2 AND state = 'ready'
           AND id NOT IN (SELECT media_id FROM document_media WHERE document_id = ?1)
           AND id NOT IN (SELECT media_id FROM archive_media WHERE document_id = ?1)`,
     ).bind(target.document_id, options.accountId, options.now),

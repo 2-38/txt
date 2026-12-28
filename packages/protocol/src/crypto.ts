@@ -388,3 +388,18 @@ export async function aesGcmDecrypt(
   );
   return new Uint8Array(out);
 }
+
+/** Root for one shareable sheet. The account VaultKey never leaves the owner. */
+export function deriveSheetRoot(
+  vaultKey: Uint8Array,
+  accountId: string,
+  documentId: string,
+  keyVersion: number,
+): Promise<Uint8Array> {
+  return hkdf(
+    vaultKey,
+    uuidToBytes(documentId),
+    encode("txt/v1/sheet-root", uuidToBytes(accountId), keyVersion),
+    KEY_BYTES,
+  );
+}

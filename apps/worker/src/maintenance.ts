@@ -78,8 +78,12 @@ async function cleanUnreferencedMedia(env: Env, now: number): Promise<void> {
   const graceMs = Number(env.MEDIA_GRACE_MS) || 24 * 60 * 60 * 1000;
   const cutoff = now - graceMs;
   const rows = await env.DB.prepare(
-    `SELECT id, object_key, account_id, cipher_bytes FROM media
-      WHERE state = 'ready' AND unreferenced_at IS NOT NULL AND unreferenced_at < ?1
+    `SELECT m.id, m.object_key, m.account_id, m.cipher_bytes FROM media m
+      WHERE m.state = 'ready' AND m.unreferenced_at IS NOT NULL AND m.unreferenced_at < ?1
+        AND NOT EXISTS (SELECT 1 FROM document_media dm WHERE dm.media_id = m.id)
+        AND NOT EXISTS (SELECT 1 FROM archive_media am WHERE am.media_id = m.id)
+        AND NOT EXISTS (SELECT 1 FROM sheet_media sm WHERE sm.media_id = m.id)
+          AND NOT EXISTS (SELECT 1 FROM sheet_recovery_media sr WHERE sr.media_id = m.id)
       LIMIT ?2`,
   )
     .bind(cutoff, MEDIA_BATCH)
@@ -92,7 +96,9 @@ async function cleanUnreferencedMedia(env: Env, now: number): Promise<void> {
       `SELECT 1 FROM media m
         WHERE m.id = ?1 AND m.state = 'ready' AND m.unreferenced_at IS NOT NULL
           AND NOT EXISTS (SELECT 1 FROM document_media dm WHERE dm.media_id = m.id)
-          AND NOT EXISTS (SELECT 1 FROM archive_media am WHERE am.media_id = m.id)`,
+          AND NOT EXISTS (SELECT 1 FROM archive_media am WHERE am.media_id = m.id)
+          AND NOT EXISTS (SELECT 1 FROM sheet_media sm WHERE sm.media_id = m.id)
+          AND NOT EXISTS (SELECT 1 FROM sheet_recovery_media sr WHERE sr.media_id = m.id)`,
     )
       .bind(media.id)
       .first();
@@ -102,7 +108,9 @@ async function cleanUnreferencedMedia(env: Env, now: number): Promise<void> {
       `UPDATE media SET state = 'deleting'
         WHERE id = ?1 AND state = 'ready' AND unreferenced_at IS NOT NULL
           AND NOT EXISTS (SELECT 1 FROM document_media dm WHERE dm.media_id = media.id)
-          AND NOT EXISTS (SELECT 1 FROM archive_media am WHERE am.media_id = media.id)`,
+          AND NOT EXISTS (SELECT 1 FROM archive_media am WHERE am.media_id = media.id)
+          AND NOT EXISTS (SELECT 1 FROM sheet_media sm WHERE sm.media_id = media.id)
+          AND NOT EXISTS (SELECT 1 FROM sheet_recovery_media sr WHERE sr.media_id = media.id)`,
     )
       .bind(media.id)
       .run();

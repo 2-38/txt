@@ -101,6 +101,29 @@ describe("DraftScheduler", () => {
     expect(maxActive).toBe(1);
   });
 
+  it("keeps navigation protection until the newest draft commits", async () => {
+    const first = deferred();
+    const second = deferred();
+    const durability = vi.fn();
+    const capture = vi.fn()
+      .mockReturnValueOnce(() => first.promise)
+      .mockReturnValueOnce(() => second.promise);
+    const scheduler = new DraftScheduler({
+      delayMs: 200, capture, clear: async () => undefined, onDurable: durability,
+    });
+    scheduler.noteChange();
+    const stored = scheduler.flush();
+    await Promise.resolve();
+    scheduler.noteChange();
+    first.resolve();
+    await stored;
+    expect(durability.mock.calls).toEqual([[false], [false]]);
+    const latest = scheduler.flush();
+    second.resolve();
+    await latest;
+    expect(durability.mock.calls).toEqual([[false], [false], [true]]);
+  });
+
   it("spec: a clear cancels the pending snapshot and lands after the write in flight", async () => {
     const gate = deferred();
     const log: string[] = [];
