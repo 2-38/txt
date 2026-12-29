@@ -63,7 +63,7 @@ import { shareApp } from "./share.ts";
 import { VideoStills } from "./video-still.ts";
 import type { VideoStill } from "./video-still.ts";
 import { SerialQueue } from "./serial-queue.ts";
-import { endLink, linkBefore, LinkInDoubt, sendLink, ShareLinks } from "./share-links.ts";
+import { endLink, endsAll, linkBefore, LinkInDoubt, sendLink, ShareLinks } from "./share-links.ts";
 import { SheetNames } from "./sheet-names.ts";
 import type { SheetReader } from "./sheet-names.ts";
 import { SheetVisibility } from "./sheet-visibility.ts";
@@ -3783,6 +3783,7 @@ async function restoreCheckpoint(vault: UnlockedVault, sheetId: string, checkpoi
   const { stored, currentEtag, nextRevision, document: recovered } = checkpoint;
   state.switchingSheet = true;
   elements.app.inert = true;
+  const failed = t("シートを復元できませんでした。");
   const bridge = new CryptoBridge(cryptoWorkerUrl());
   try {
     await unlockSheet(bridge, vault, sheetId, stored.keyVersion);
@@ -3791,9 +3792,9 @@ async function restoreCheckpoint(vault: UnlockedVault, sheetId: string, checkpoi
     // Words above it that have no sheet yet leave the page: nothing is replaced before this device has them.
     if (state.sync?.held && !await state.sync.persistDraftNow()) throw new Error("words not stored");
     if (generation !== state.sessionGeneration) return;
-    await shareLinks.end(sheetId, ["read", "edit"], () => api.restoreSheet(sheetId, currentEtag, stored.mutationId, {
+    await shareLinks.end(sheetId, ["read", "edit"], () => endsAll(() => api.restoreSheet(sheetId, currentEtag, stored.mutationId, {
       ...fields, ...encrypted, referencedMediaIds: referencedMediaIds(recovered),
-    }));
+    }), failed));
     if (generation !== state.sessionGeneration) return;
     const first = await readDocument(sheetId);
     if (generation !== state.sessionGeneration) return;
@@ -3803,7 +3804,7 @@ async function restoreCheckpoint(vault: UnlockedVault, sheetId: string, checkpoi
     await startSession(vault, false, { sheetId, first });
     toast(t("共同編集の前の内容に戻しました。"));
   } catch {
-    toast(t("シートを復元できませんでした。"));
+    toast(failed);
   } finally {
     bridge.lock();
     state.switchingSheet = false;

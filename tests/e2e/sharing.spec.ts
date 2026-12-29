@@ -403,6 +403,34 @@ test("spec: a link turned off while it was on its way is off, and is not shown",
   expect(await page.evaluate(async (id) => (await (await fetch(`/api/v1/sheets/${id}/shares`)).json() as { modes: string[] }).modes, await openSheetId(page))).toEqual([]);
 });
 
+test("spec: a link is not shown while the request that turns it off may still arrive", async ({ page }) => {
+  await sharedSheet(page, "旅のしおり");
+  await makeLink(page, "閲覧用");
+  await openShare(page);
+  const publish = await hold(page, SHARES, "PUT");
+  let late = "";
+  await page.route(SHARES, (route) => {
+    if (route.request().method() !== "DELETE") return route.fallback();
+    late = route.request().url();
+    return route.abort();
+  });
+  await row(page, "閲覧用リンクを作成").click();
+  await publish.held;
+  await tray(page).getByRole("button", { name: "戻る" }).click();
+  await row(page, "閲覧用リンクを無効にする").click();
+  publish.let((route) => route.continue());
+  // The list still has the link, and the request comes only after that look.
+  await expect(tray(page).locator(".tray-say")).toHaveText("リンクを無効にできませんでした。通信を確認してください。");
+  await closeTray(page);
+  await page.waitForTimeout(800);
+  await expect(tray(page)).toBeHidden();
+  await page.unroute(SHARES);
+  const arrived = await page.evaluate(async (url) => (await fetch(url, { method: "DELETE", headers: { "x-txt-request": "1" } })).status, late);
+  expect(arrived).toBe(200);
+  await openShare(page);
+  await expect(row(page, "閲覧用リンクを無効にする")).toHaveCount(0);
+});
+
 test("spec: shared edits are undone from the list, and a new edit link says what it does to the kept content", async ({ page, browser }) => {
   await sharedSheet(page, "旅のしおり\n朝8時に駅の時計の下");
   await openShare(page);

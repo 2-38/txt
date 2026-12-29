@@ -22,7 +22,11 @@ export class ShareLinks {
   /** `make` answers null when it was given up before anything was changed. */
   publish<Link extends object>(sheetId: string, mode: ShareMode, make: () => Promise<Link | null>): Promise<Link | null> {
     return this.turns.run(async () => {
-      const link = await make();
+      const link = await make().catch((error: unknown) => {
+        // The one before it may be dead, now or once the request arrives.
+        if (error instanceof LinkInDoubt) this.last.delete(kind(sheetId, mode));
+        throw error;
+      });
       if (link) {
         const mark = Symbol();
         this.marks.set(link, mark);
@@ -82,13 +86,14 @@ const ARRIVES_MS = 1_000;
  * request that was given up may still arrive, and must not end a link that has
  * been made since. A server of the version before is told the kind only.
  * Without an answer the server is asked whether there is still one of that kind.
+ * One that is there may be dead a moment later: the request can still arrive.
  */
 export async function endLink(
   mode: ShareMode, list: () => Promise<{ modes: string[]; ids?: string[] }>, send: (id?: string) => Promise<unknown>, wait = ARRIVES_MS,
 ): Promise<void> {
   const id = await linkBefore(mode, list);
   if (id === null) return;
-  // Not everything is off, but the link that was named is dead, or may be.
+  // Not everything is off, but the link that was named is dead, or may be soon.
   const inDoubt = (): LinkInDoubt<null> => new LinkInDoubt(t("リンクを無効にできませんでした。通信を確認してください。"), null);
   try {
     await send(id);
@@ -97,9 +102,18 @@ export async function endLink(
       throw error.status === 412 ? inDoubt() : error; // refused: that is an answer
     }
     await new Promise((resolve) => { setTimeout(resolve, wait); });
-    const { modes, ids } = await list().catch(() => { throw inDoubt(); });
-    if (!modes.includes(mode)) return;
-    throw id !== undefined && ids && !ids.includes(id) ? inDoubt() : error;
+    const { modes } = await list().catch(() => { throw inDoubt(); });
+    if (modes.includes(mode)) throw inDoubt();
+  }
+}
+
+/** For a request that ends every link of a sheet: without an answer they may be dead, now or once it arrives. */
+export async function endsAll<T>(send: () => Promise<T>, failed: string): Promise<T> {
+  try {
+    return await send();
+  } catch (error) {
+    if (error instanceof ApiRequestError && error.status < 500) throw error; // refused: that is an answer
+    throw new LinkInDoubt(failed, null);
   }
 }
 
