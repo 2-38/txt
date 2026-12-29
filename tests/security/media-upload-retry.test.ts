@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { uploadFile } from "../../apps/web/src/app/media.ts";
 import type { CryptoBridge } from "../../apps/web/src/app/crypto-bridge.ts";
 
 const mediaId = "11111111-1111-4111-8111-111111111111";
@@ -33,15 +32,20 @@ class PartRequest {
   }
 }
 
-beforeEach(() => { vi.stubGlobal("XMLHttpRequest", PartRequest); });
+let uploadFile: typeof import("../../apps/web/src/app/media.ts").uploadFile;
+beforeEach(async () => {
+  vi.stubGlobal("XMLHttpRequest", PartRequest);
+  vi.resetModules(); // each test is a page of its own: a page remembers what it still has to give back
+  ({ uploadFile } = await import("../../apps/web/src/app/media.ts"));
+});
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
-function upload(signal = new AbortController().signal) {
+function upload(signal = new AbortController().signal, accountId = "account") {
   // 転送再試行だけを検証する。暗号ワーカー境界は固定サイズの暗号文fixture。
   const encryptChunk = vi.fn(async () => new Uint8Array(48).fill(7));
   const promise = uploadFile({
     file: new File([new Uint8Array(32)], "fixture.mp4", { type: "video/mp4" }),
-    kind: "video", documentId,
+    kind: "video", documentId, accountId,
     bridge: { encryptChunk } as unknown as CryptoBridge,
     signal, onProgress: vi.fn(), onStarted: vi.fn(),
   });
@@ -57,7 +61,7 @@ function installFetch(statuses: number[]) {
       return json({ error: { code: status === 409 ? "PART_CONFLICT" : "UPLOAD_FAILED" } }, status);
     }
     if (url.endsWith("/complete")) return json({ mediaId, state: "ready" });
-    if (init?.method === "DELETE") return json({ ok: true });
+    if (init?.method === "DELETE") return json({ ok: true, released: true });
     return json({ mediaId, partCount: 1, partBytes: 8_388_736, cipherBytes: 48 }, 201);
   });
   vi.stubGlobal("fetch", fetch);
@@ -80,7 +84,7 @@ function installBusyPollFetch(poll: (attempt: number) => Promise<Response> | Res
       pollTimes.push(Date.now());
       return poll(pollTimes.length);
     }
-    if (init?.method === "DELETE") return json({ ok: true });
+    if (init?.method === "DELETE") return json({ ok: true, released: true });
     if (url.endsWith("/complete")) return json({ mediaId, state: "ready" });
     return json({ mediaId, partCount: 1, cipherBytes: 48 }, 201);
   });
@@ -288,7 +292,7 @@ describe("spec: 大容量転送の一時的なパート失敗", () => {
         setTimeout(() => controller.abort(), 100);
         return json({ error: { code: "PART_BUSY" } }, 409);
       }
-      if (init?.method === "DELETE") return json({ ok: true });
+      if (init?.method === "DELETE") return json({ ok: true, released: true });
       return json({ mediaId, partCount: 1, cipherBytes: 48 }, 201);
     });
     vi.stubGlobal("fetch", fetch);
@@ -313,7 +317,7 @@ describe("spec: 大容量転送の一時的なパート失敗", () => {
           init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
         });
       }
-      if (init?.method === "DELETE") return json({ ok: true });
+      if (init?.method === "DELETE") return json({ ok: true, released: true });
       return json({ mediaId, partCount: 1, partBytes: 8_388_736, cipherBytes: 48 }, 201);
     }));
     const { promise } = upload(controller.signal);
@@ -340,7 +344,7 @@ describe("spec: 大容量転送の一時的なパート失敗", () => {
           init.signal?.addEventListener("abort", () => reject(init.signal!.reason), { once: true });
         });
       }
-      if (init?.method === "DELETE") return json({ ok: true });
+      if (init?.method === "DELETE") return json({ ok: true, released: true });
       return json({ mediaId, partCount: 1, partBytes: 8_388_736, cipherBytes: 48 }, 201);
     }));
     const rejected = upload(controller.signal).promise.catch((error: Error) => error);
@@ -359,7 +363,7 @@ describe("spec: an upload whose start is not answered", () => {
     vi.stubGlobal("fetch", vi.fn((url: string, init?: RequestInit) => {
       if (url.endsWith("/parts/1")) return Promise.resolve(json({}));
       if (url.endsWith("/complete")) return Promise.resolve(json({ mediaId, state: "ready" }));
-      if (init?.method === "DELETE") { cancelled.push(url); return Promise.resolve(json({ ok: true })); }
+      if (init?.method === "DELETE") { cancelled.push(url); return Promise.resolve(json({ ok: true, released: true })); }
       asked.push((JSON.parse(init!.body as string) as { clientUploadId: string }).clientUploadId);
       if (asked.length > 1) return Promise.resolve(json({ mediaId, partCount: 1, partBytes: 8_388_736, cipherBytes: 48, replayed: true }));
       return new Promise((_, reject) => init!.signal!.addEventListener("abort", () => reject(init!.signal!.reason)));
@@ -410,6 +414,8 @@ function serverOfUploads(lose: (step: string) => boolean = () => false) {
   const log: string[] = [];
   const server = {
     rows, log, firstState: "uploading", completes: "ready",
+    /** How many it holds at most, how often it still fails to clean up, and whether it is of the version before. */
+    room: Infinity, failures: 0, isEarlier: false,
     /** What a look at an upload finds: it may have gone on by itself. */
     look: (_row: { state: string; looks: number }): void => undefined,
   };
@@ -421,6 +427,8 @@ function serverOfUploads(lose: (step: string) => boolean = () => false) {
     let answer: Response;
     if (step === "start") {
       const { clientUploadId } = JSON.parse(init!.body as string) as { clientUploadId: string };
+      if (!rows.has(clientUploadId) && rows.size >= server.room) return json({ error: { code: "PAYLOAD_TOO_LARGE" } }, 413);
+      if (rows.get(clientUploadId)?.state === "deleting") return json({ error: { code: "UPLOAD_CANCELLED" } }, 409);
       const row = rows.get(clientUploadId) ?? { mediaId: crypto.randomUUID(), state: server.firstState, looks: 0 };
       rows.set(clientUploadId, row);
       answer = json({ mediaId: row.mediaId, state: row.state, partCount: 1, partBytes: 8_388_736, cipherBytes: 48 });
@@ -434,8 +442,14 @@ function serverOfUploads(lose: (step: string) => boolean = () => false) {
         row.state = server.completes;
       }
       if (step === "cancel") {
-        if (row.state === "ready" || row.state === "completing") return json({ error: { code: "CONFLICT" } }, 409);
-        for (const [key, value] of rows) if (value === row) rows.delete(key);
+        if (row.state === "ready" || row.state === "completing" || (server.isEarlier && row.state === "deleting")) {
+          return json({ error: { code: "CONFLICT" } }, 409);
+        }
+        const released = server.failures === 0;
+        if (released) for (const [key, value] of rows) { if (value === row) rows.delete(key); }
+        else { server.failures -= 1; row.state = "deleting"; }
+        if (lose(step)) throw new TypeError("network");
+        return json(server.isEarlier ? { ok: true } : { ok: true, released });
       }
       answer = json({ mediaId: row.mediaId, state: row.state, acceptedParts: [] });
     }
@@ -541,7 +555,7 @@ describe("spec: an upload whose end is not answered", () => {
     ended = outcome(upload().promise);
     await vi.advanceTimersByTimeAsync(0);
     expect(await ended).toBe("ApiRequestError");
-    expect(server.log).not.toContain("look");
+    expect(server.log.slice(server.log.indexOf("parts"))).toEqual(["parts", "cancel"]);
   });
 });
 
@@ -577,5 +591,106 @@ describe("spec: the room of an upload whose start was never answered", () => {
     await vi.advanceTimersByTimeAsync(10_000);
     await ended;
     expect(server.log).toEqual(["start", "parts", "complete"]);
+  });
+
+  it("is asked for by its own account only", async () => {
+    vi.useFakeTimers();
+    let isCut = true;
+    const server = serverOfUploads(() => isCut);
+    const run = async (accountId: string) => {
+      const ended = outcome(upload(undefined, accountId).promise);
+      await vi.advanceTimersByTimeAsync(10_000);
+      return ended;
+    };
+    expect(await run("one")).toBe("TypeError");
+    const [lost] = server.rows.keys();
+    isCut = false;
+    server.log.length = 0;
+    await run("two");
+    expect(server.log).toEqual(["start", "parts", "complete"]);
+    expect(server.rows.has(lost!)).toBe(true);
+    await run("one");
+    expect(server.rows.has(lost!)).toBe(false);
+  });
+});
+
+describe("spec: the room of an upload that was cancelled", () => {
+  /** An upload that is stopped as soon as it has its place. */
+  async function stopped(server: ReturnType<typeof serverOfUploads>): Promise<void> {
+    const controller = new AbortController();
+    const state = server.firstState;
+    server.firstState = "creating";
+    const ended = outcome(upload(controller.signal).promise);
+    await vi.advanceTimersByTimeAsync(500);
+    controller.abort();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await ended).toBe("AbortError");
+    server.firstState = state;
+  }
+  const next = async () => {
+    const ended = outcome(upload().promise);
+    await vi.advanceTimersByTimeAsync(10_000);
+    return ended;
+  };
+
+  it("is asked back for until the server has given it back, and only then forgotten", async () => {
+    vi.useFakeTimers();
+    const server = serverOfUploads();
+    server.room = 1;
+    server.failures = 2;
+    await stopped(server);
+    const [held] = [...server.rows.values()];
+    expect(held!.state).toBe("deleting");
+    server.log.length = 0;
+    expect(await next()).toBe("ApiRequestError"); // still no room
+    expect(server.log).toEqual(["cancel", "start"]);
+    server.log.length = 0;
+    expect(await next()).not.toBe(held!.mediaId);
+    expect(server.log).toEqual(["cancel", "start", "parts", "complete"]);
+    expect([...server.rows.values()].map(({ state }) => state)).toEqual(["ready"]);
+    server.room = 2;
+    server.log.length = 0;
+    await next();
+    expect(server.log).toEqual(["start", "parts", "complete"]);
+  });
+
+  it("is found again when the answer to cancelling was lost", async () => {
+    vi.useFakeTimers();
+    let isCut = true;
+    const server = serverOfUploads((step) => isCut && step === "cancel");
+    server.failures = 1;
+    await stopped(server);
+    isCut = false;
+    server.log.length = 0;
+    await next();
+    expect(server.log).toEqual(["cancel", "start", "parts", "complete"]);
+    // Given back already: the server does not know it any more.
+    isCut = true;
+    await stopped(server);
+    isCut = false;
+    server.log.length = 0;
+    await next();
+    await next();
+    expect(server.log).toEqual(["cancel", "start", "parts", "complete", "start", "parts", "complete"]);
+  });
+
+  it("is not taken for given back when a server of the version before only says that it was cancelled", async () => {
+    vi.useFakeTimers();
+    const server = serverOfUploads();
+    server.isEarlier = true;
+    server.room = 1;
+    await stopped(server);
+    server.log.length = 0;
+    await next();
+    expect(server.log).toEqual(["start", "parts", "complete"]);
+
+    server.rows.clear();
+    server.failures = 1;
+    await stopped(server);
+    server.log.length = 0;
+    expect(await next()).toBe("ApiRequestError");
+    expect(server.log).toEqual(["cancel", "look", "start"]);
+    server.isEarlier = false; // the new one can clean up
+    expect(await next()).not.toBe("ApiRequestError");
   });
 });

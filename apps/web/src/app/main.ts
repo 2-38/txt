@@ -1019,6 +1019,7 @@ async function attachFiles(files: File[], position: number): Promise<void> {
       result = await uploadFile({
         file,
         kind,
+        accountId: vault.accountId,
         documentId: state.documentId,
         sheetId: state.sheetId,
         bridge: state.bridge,

@@ -98,6 +98,22 @@ test("spec: a link that could not be turned off is reported, also when the list 
   await expect(tray(page)).toBeHidden();
 });
 
+test("spec: a link is off when the server says so, though the answer to turning it off was lost", async ({ page }) => {
+  await sharedSheet(page, "旅のしおり");
+  await makeLink(page, "閲覧用");
+  await openShare(page);
+  await page.route(SHARES, async (route) => {
+    if (route.request().method() !== "DELETE") return route.fallback();
+    await route.fetch();
+    await route.abort();
+  });
+  await row(page, "閲覧用リンクを無効にする").click();
+  await expect(page.locator("#toast")).toHaveText("リンクを無効にしました。");
+  await page.unroute(SHARES);
+  await openShare(page);
+  await expect(row(page, "閲覧用リンクを無効にする")).toHaveCount(0);
+});
+
 test("spec: turning a link off that nobody waits for any more does not end a link made since", async ({ page, browser }) => {
   await sharedSheet(page, "旅のしおり");
   const first = await makeLink(page, "閲覧用");

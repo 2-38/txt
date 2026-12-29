@@ -150,8 +150,8 @@ routes.delete("/uploads/:id", async (c) => {
   const auth = await requireAuth(c);
   assertWriteRequestAllowed(c.req.raw, auth.via, c.env);
   const media = await loadUpload(c.env, c.req.param("id"), auth.accountId);
-  await cancelUpload(c.env, { media, now: nowMs() });
-  return c.json({ ok: true });
+  const { released } = await cancelUpload(c.env, { media, now: nowMs() });
+  return c.json({ ok: true, released });
 });
 
 /**

@@ -103,11 +103,11 @@ interface UploadStatus {
   acceptedParts: Array<{ partNumber: number; bytes: number }>;
 }
 
-async function uploadStatus(mediaId: string, signal: AbortSignal): Promise<UploadStatus> {
+async function uploadStatus(mediaId: string, signal?: AbortSignal): Promise<UploadStatus> {
   const response = await fetchOrGiveUp(`/api/v1/media/uploads/${encodeURIComponent(mediaId)}`, {
     method: "GET", credentials: "same-origin", signal,
   });
-  signal.throwIfAborted();
+  signal?.throwIfAborted();
   if (!response.ok) {
     const body = await response.json().catch(() => null) as {
       error?: { code?: unknown; message?: unknown };
@@ -215,22 +215,28 @@ async function uploadPart(mediaId: string, part: number, bytes: Uint8Array, sign
 
 type UploadRequest = Parameters<typeof api.startUpload>;
 
-/** Starts that nobody answered: the server may hold room for them. No name, type or key is in them. */
-const unanswered = new Set<UploadRequest>();
+/** An upload that is given up: the server may still hold room for it. No name, type or key is in it. */
+interface HeldRoom {
+  accountId: string;
+  request: UploadRequest;
+  /** Unknown while its start has not been answered. */
+  mediaId?: string;
+}
+const heldRoom = new Set<HeldRoom>();
 
 /**
  * Without an answer the room for the file may be taken all the same. Asked for
  * again under the same id the server gives the same upload: also when it was
  * stopped meanwhile, because only then can it be given back.
  */
-async function startUpload(...request: UploadRequest): ReturnType<typeof api.startUpload> {
+async function startUpload(accountId: string, request: UploadRequest): ReturnType<typeof api.startUpload> {
   for (let failures = 0; ;) {
     try {
       return await api.startUpload(...request);
     } catch (error) {
       if (!isTransient(error)) throw error;
       if (failures >= 2) {
-        unanswered.add(request);
+        heldRoom.add({ accountId, request });
         throw error;
       }
       const wait = 1000 * ++failures;
@@ -239,17 +245,36 @@ async function startUpload(...request: UploadRequest): ReturnType<typeof api.sta
   }
 }
 
-/** Before more room is asked for. What gets no answer again is kept for the next time. */
-async function giveBackUnanswered(): Promise<void> {
-  const requests = [...unanswered];
-  unanswered.clear();
-  await Promise.all(requests.map(async (request) => {
+/** Whether the server holds no room for an upload any more, as far as it says so. */
+async function isReleased(mediaId: string): Promise<boolean> {
+  try {
+    const { released } = await api.cancelUpload(mediaId);
+    if (released !== undefined) return released;
+  } catch (error) {
+    if (!(error instanceof ApiRequestError)) return false;
+    if (error.status !== 409) return error.status === 404;
+  }
+  // Cancelled, says a server of the version before; or it cannot be: what is it then?
+  try {
+    return (await uploadStatus(mediaId)).state === "ready";
+  } catch (error) {
+    return error instanceof ApiRequestError && error.status === 404;
+  }
+}
+
+/** Gives the room of one upload back; until the server has done so it is remembered, for the next file. */
+async function giveBack(held: HeldRoom): Promise<void> {
+  heldRoom.delete(held);
+  if (held.mediaId === undefined) {
     try {
-      await api.cancelUpload((await api.startUpload(...request)).mediaId);
+      held.mediaId = (await api.startUpload(...held.request)).mediaId;
     } catch (error) {
-      if (isTransient(error)) unanswered.add(request);
+      const isRefused = error instanceof ApiRequestError && !isTransient(error) && error.status !== 401 && error.status !== 403;
+      if (!isRefused) heldRoom.add(held);
+      return;
     }
-  }));
+  }
+  if (!await isReleased(held.mediaId)) heldRoom.add(held);
 }
 
 /**
@@ -259,6 +284,7 @@ async function giveBackUnanswered(): Promise<void> {
 export async function uploadFile(options: {
   file: File;
   kind: MediaKind;
+  accountId: string;
   documentId: string;
   sheetId?: string;
   bridge: CryptoBridge;
@@ -266,7 +292,7 @@ export async function uploadFile(options: {
   onProgress: (fraction: number) => void;
   onStarted: (mediaId: string) => void;
 }): Promise<UploadResult> {
-  const { file, kind, documentId, bridge } = options;
+  const { file, kind, accountId, documentId, bridge } = options;
   if (file.size === 0) throw new MediaRejectedError(t("空のファイルは添付できません。"));
 
   const cipherBytes = mediaCipherLength(file.size);
@@ -275,18 +301,21 @@ export async function uploadFile(options: {
   const noncePrefix = randomBytes(8);
   const fileKey = toBase64Url(fileKeyBytes);
 
-  if (unanswered.size > 0) {
-    await giveBackUnanswered();
+  // Before more room is asked for. Another account is asked for nothing of this one.
+  const held = [...heldRoom].filter((room) => room.accountId === accountId);
+  if (held.length > 0) {
+    await Promise.all(held.map(giveBack));
     options.signal.throwIfAborted();
   }
-  const start = await startUpload({
+  const request: UploadRequest = [{
     clientUploadId: crypto.randomUUID(),
     cipherBytes,
     cryptoFormat: 1,
     chunkBytes: CHUNK_PLAIN_BYTES + 16,
-  }, ...(options.sheetId === undefined ? [] : [options.sheetId]));
+  }, options.sheetId];
+  const start = await startUpload(accountId, request);
   if (options.sheetId !== undefined && start.sheetId !== options.sheetId) {
-    await api.cancelUpload(start.mediaId).catch(() => undefined);
+    await giveBack({ accountId, request, mediaId: start.mediaId });
     throw new Error(t("文書が更新されました。添付をやり直してください。"));
   }
   options.onStarted(start.mediaId);
@@ -355,7 +384,7 @@ export async function uploadFile(options: {
     return { mediaId: start.mediaId, info };
   } catch (error) {
     // Both cancellation and terminal transfer failures must release the reservation.
-    await api.cancelUpload(start.mediaId).catch(() => undefined);
+    await giveBack({ accountId, request, mediaId: start.mediaId });
     throw error;
   }
 }

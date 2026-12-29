@@ -34,10 +34,17 @@ export class ShareLinks {
 
   /** What ends links takes its turn as well: a link on its way must not outlive it. */
   end<T>(sheetId: string, modes: readonly ShareMode[], send: () => Promise<T>): Promise<T> {
+    const forget = (): void => { for (const mode of modes) this.last.delete(kind(sheetId, mode)); };
     return this.turns.run(async () => {
-      const result = await send();
-      for (const mode of modes) this.last.delete(kind(sheetId, mode));
-      return result;
+      try {
+        const result = await send();
+        forget();
+        return result;
+      } catch (error) {
+        // Whoever turned it off does not want to be shown a link that may be dead.
+        if (error instanceof LinkInDoubt) forget();
+        throw error;
+      }
     });
   }
 
@@ -48,7 +55,7 @@ export class ShareLinks {
   }
 }
 
-/** No answer came to a new link. `link`: it may have been made all the same, and can be asked for again. */
+/** No answer came about a link, and nobody can be asked. `link`: a new one that may have been made all the same, and can be asked for again. */
 export class LinkInDoubt<Link> extends Error {
   constructor(message: string, readonly link: Link | null) {
     super(message);
@@ -67,20 +74,31 @@ export async function linkBefore(mode: ShareMode, list: () => Promise<{ modes: s
   return ids && (ids[modes.indexOf(mode)] ?? null);
 }
 
+/** Until then a request whose answer was lost has arrived, or never will. */
+const ARRIVES_MS = 1_000;
+
 /**
  * Turns the link of a kind off, whichever it is by now, and names it: a
  * request that was given up may still arrive, and must not end a link that has
  * been made since. A server of the version before is told the kind only.
+ * Without an answer the server is asked whether there is still one of that kind.
  */
 export async function endLink(
-  mode: ShareMode, list: () => Promise<{ modes: string[]; ids?: string[] }>, send: (id?: string) => Promise<unknown>,
+  mode: ShareMode, list: () => Promise<{ modes: string[]; ids?: string[] }>, send: (id?: string) => Promise<unknown>, wait = ARRIVES_MS,
 ): Promise<void> {
   const id = await linkBefore(mode, list);
-  if (id !== null) await send(id);
+  if (id === null) return;
+  try {
+    await send(id);
+  } catch (error) {
+    if (error instanceof ApiRequestError && error.status < 500) throw error; // refused: that is an answer
+    await new Promise((resolve) => { setTimeout(resolve, wait); });
+    const { modes } = await list().catch(() => {
+      throw new LinkInDoubt(t("リンクを無効にできませんでした。通信を確認してください。"), null);
+    });
+    if (modes.includes(mode)) throw error; // also when it is another one by now
+  }
 }
-
-/** Until then a request whose answer was lost has arrived, or never will. */
-const ARRIVES_MS = 1_000;
 
 /**
  * Sends a new link (`send`; null: it was sent before). Without an answer the

@@ -178,4 +178,33 @@ describe("a link whose answer was lost", () => {
     await expect(endLink("read", lost, send)).rejects.toThrow("Failed to fetch");
     expect(sent).toHaveLength(2);
   });
+
+  it("spec: a link that was turned off without an answer is off when the list says so, and is not shown later when nobody can tell", async () => {
+    let ids = ["one"];
+    const list = async () => ({ modes: ids.map(() => "read"), ids });
+    await endLink("read", list, async () => { ids = []; return lost(); }, 0);
+    // Another one has taken its place: the sheet can still be read with a link.
+    ids = ["one"];
+    await expect(endLink("read", list, async () => { ids = ["two"]; return lost(); }, 0)).rejects.toThrow("Failed to fetch");
+    // It is still there: nothing was done.
+    ids = ["one"];
+    const failed = await endLink("read", list, lost, 0).catch((error: unknown) => error);
+    expect(failed).toBeInstanceOf(TypeError);
+    // The server refuses: that is an answer.
+    const refused = new ApiRequestError(412, "PRECONDITION_FAILED", "links changed");
+    let looks = 0;
+    await expect(endLink("read", async () => { looks += 1; return list(); }, async () => { throw refused; }, 0)).rejects.toBe(refused);
+    expect(looks).toBe(1);
+
+    const links = new ShareLinks();
+    const made = await links.publish(SHEET, "read", async () => ({ url: "read" }));
+    const end = (then: () => Promise<{ modes: string[]; ids?: string[] }>) => {
+      let asked = 0;
+      return links.end(SHEET, ["read"], () => endLink("read", () => (asked += 1) === 1 ? list() : then(), lost, 0)).catch((error: unknown) => error);
+    };
+    expect(await end(list)).toBeInstanceOf(TypeError);
+    expect(links.works(SHEET, "read", made!)).toBe(true);
+    expect(await end(lost)).toBeInstanceOf(LinkInDoubt);
+    expect(links.works(SHEET, "read", made!)).toBe(false);
+  });
 });

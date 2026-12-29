@@ -465,6 +465,7 @@ class ApiClient {
   restoreSheet(id: string, etag: string, sourceMutationId: string, payload: Record<string, unknown>) {
     return this.request<{ etag: string; revision: number }>(`${this.documentPath(id)}/recovery`, {
       method: "PUT", json: payload, headers: { "if-match": etag, "x-txt-recovery-mutation": sourceMutationId },
+      untilAnswered: true, // it ends every link of the sheet: also one that was made while it was on its way
     });
   }
 
@@ -567,8 +568,9 @@ class ApiClient {
     );
   }
 
+  /** `released`: whether its room is free again. A server of the version before does not say. */
   cancelUpload(mediaId: string) {
-    return this.request<{ ok: boolean }>(
+    return this.request<{ ok: boolean; released?: boolean }>(
       `/api/v1/media/uploads/${encodeURIComponent(mediaId)}`,
       { method: "DELETE" },
     );

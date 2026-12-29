@@ -910,7 +910,7 @@ export class SyncEngine {
         this.inFlight = null;
         this.backoffMs = FIRST_BACKOFF_MS;
         this.scheduleRetry();
-        this.tellAgain(); // not on its way any more
+        this.callbacks.onState("local-only"); // not on its way any more
         return;
       }
       if (error.status === 422) {
@@ -926,7 +926,7 @@ export class SyncEngine {
         const retryAfter = 5000;
         this.backoffMs = Math.max(this.backoffMs, retryAfter);
         this.scheduleRetry();
-        this.tellAgain();
+        this.callbacks.onState("local-only");
         return;
       }
     }

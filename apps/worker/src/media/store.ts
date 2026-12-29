@@ -438,14 +438,15 @@ export async function completeUpload(
   return updated as MediaRow;
 }
 
+/**
+ * Whether the reservation is free again: it stays while R2 has not confirmed
+ * that the bytes are gone. Asked again, only that is tried again.
+ */
 export async function cancelUpload(
   env: Env,
   options: { media: MediaRow; now: number },
-): Promise<void> {
+): Promise<{ released: boolean }> {
   const { media } = options;
-  if (media.state === "ready" || media.state === "deleting") {
-    throw conflict("upload cannot be cancelled in its current state");
-  }
   // Completion wins once claimed. Normalize legacy active rows only here;
   // claiming deletion never frees capacity before physical cleanup succeeds.
   const cancelled = await env.DB.prepare(
@@ -453,9 +454,14 @@ export async function cancelUpload(
       WHERE id = ?1 AND account_id = ?2 AND state IN ('creating', 'uploading')`,
   ).bind(media.id, media.account_id).run();
   if ((cancelled.meta.changes ?? 0) !== 1) {
-    throw conflict("upload cannot be cancelled in its current state");
+    const unfinished = await env.DB.prepare(
+      `SELECT 1 FROM media WHERE id = ?1 AND account_id = ?2 AND state = 'deleting' AND reservation_held = 1`,
+    ).bind(media.id, media.account_id).first();
+    if (!unfinished) throw conflict("upload cannot be cancelled in its current state");
   }
   await finalizeDeletion(env, media);
+  const row = await env.DB.prepare(`SELECT 1 FROM media WHERE id = ?1`).bind(media.id).first();
+  return { released: row === null };
 }
 
 /** Releases a held reservation exactly once, only after physical cleanup. */

@@ -1402,6 +1402,15 @@ describe("SyncEngine", () => {
     expect(put).toHaveBeenCalledTimes(1);
     expect(h.states.at(-1)).toBe("unstored");
     h.engine.stop();
+
+    draftStore.full = false;
+    put.mockClear();
+    const kept = start({ revision: 5, text: "v5" });
+    kept.type("on this device");
+    while (put.mock.calls.length === 0) await vi.advanceTimersByTimeAsync(50);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(kept.states.at(-1)).toBe("local-only");
+    kept.engine.stop();
   });
 
   it("spec: that the sheet cannot be opened does not hide that its text is on this page only", async () => {

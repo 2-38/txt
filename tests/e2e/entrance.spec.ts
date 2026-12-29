@@ -50,6 +50,19 @@ const refusePasskeys = (page: Page, method: "create" | "get", name: string) => p
     Promise.reject(new DOMException("The user attempted to register an authenticator", kind));
 }, [method, name] as const);
 
+/** The same, but the dialog stays open until the returned function closes it. */
+async function refusePasskeysLater(page: Page, method: "create" | "get", name: string): Promise<() => Promise<void>> {
+  await page.evaluate(([call, kind]) => {
+    navigator.credentials[call as "get"] = () => new Promise((_, reject) => {
+      (window as unknown as { closeDialog: () => void }).closeDialog = () => reject(new DOMException("The user closed it", kind));
+    });
+  }, [method, name] as const);
+  return async () => {
+    await page.waitForFunction(() => "closeDialog" in window);
+    await page.evaluate(() => (window as unknown as { closeDialog: () => void }).closeDialog());
+  };
+}
+
 test.describe("the cloth", () => {
   test("typing works from the first moment of the lift, and locking lets the cloth fall back", async ({ page }) => {
     await page.setViewportSize(PHONE);
@@ -288,8 +301,11 @@ test.describe("who stands in front of it", () => {
     await expect(page.locator("#gate-title")).toBeFocused();
     await expect(gateButton(page, "パスキーで開く")).toBeVisible();
     // 「もう一度試す」 makes the passkey: there is none yet that could open anything.
+    const closeDialog = await refusePasskeysLater(page, "create", "NotAllowedError");
     await gateButton(page, "もう一度試す").click();
     await expect(status(page)).toHaveText("パスキーを作成しています……");
+    await closeDialog();
+    await expect(status(page)).toHaveText("");
     await expect(page.locator("#gate-title")).toHaveText("うまくいきませんでした");
 
     await refusePasskeys(page, "get", "NotAllowedError");
