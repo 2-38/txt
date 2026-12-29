@@ -1448,7 +1448,13 @@ async function startSession(
       },
       onConflict: askConflict,
       isSafePoint: () => state.editor?.isSafePoint() ?? true,
-      onGone: () => { if (generation === state.sessionGeneration) void leaveGoneSheet(); },
+      onGone: () => {
+        if (generation !== state.sessionGeneration) return;
+        // A list that waits for a new link keeps the page here: the link must not come up for a sheet that is gone.
+        const { sheetId: gone } = state;
+        if (gone && (shareLinks.isUndecided(gone, "read") || shareLinks.isUndecided(gone, "edit"))) sheetNames.lookAgain();
+        void leaveGoneSheet();
+      },
     },
     accountId: vault.accountId,
     documentId: state.documentId,
@@ -1567,7 +1573,7 @@ async function startSession(
   else editor.focus();
   // Main and the caret come first; the other sheets are asked for behind them.
   if (!guest && !sheetNames.listed) void sheetNames.refresh();
-  if (!guest) wordsOfGoneSheets = findWordsOfGoneSheets(vault).catch(() => undefined);
+  if (!guest) searchForWordsOfGoneSheets(vault);
   } catch (error) {
     // A failed start leaves nothing unlocked behind the error gate: not the
     // worker that was handed the VaultKey, and — when the failure came after
@@ -2727,10 +2733,12 @@ const sheetNames = new SheetNames({
     if (id !== undefined) endOldDoubt(id, sheetNames.etagOf(id));
     markSheets();
     if (id !== undefined) return;
+    if (sheetNames.listed) shareLinks.keep((sheet) => sheetNames.entry(sheet) !== undefined);
     settleRemovals();
     visibility.keep((sheet) => sheetNames.entry(sheet)?.hidden);
     updateSheetControl();
     addArrivedSheets();
+    searchAgain();
   },
 });
 
@@ -3237,31 +3245,50 @@ async function findWaitingWords(vault: UnlockedVault, apart: LeftText[]): Promis
   state.pendingImport = note ?? waitingWords[0]?.model ?? null;
 }
 
-/** The search for them that the last start of a session began. */
+/** The search for them that this session began last. */
 let wordsOfGoneSheets: Promise<void> = Promise.resolve();
+/** The session in which that search could not be finished, for want of an answer: the next list that arrives starts it again. */
+let searchCutShortIn: number | undefined;
+
+function searchForWordsOfGoneSheets(vault: UnlockedVault): void {
+  const { sessionGeneration: generation } = state;
+  searchCutShortIn = undefined;
+  wordsOfGoneSheets = findWordsOfGoneSheets(vault).catch(() => false).then((isDone) => {
+    if (!isDone && generation === state.sessionGeneration) searchCutShortIn = generation;
+  });
+}
+
+/** A list has arrived. */
+function searchAgain(): void {
+  if (state.unlocked && searchCutShortIn === state.sessionGeneration) searchForWordsOfGoneSheets(state.unlocked);
+}
 
 /**
  * Text on this device for a sheet that is no more: it was deleted, here or on
  * another device, while a tab still had something to send. No sheet will ever
- * bring it back, so it is offered for one of its own (spec §21).
+ * bring it back, so it is offered for one of its own (spec §21). false: the
+ * server could not be asked about all of it, and nothing was offered.
  */
-async function findWordsOfGoneSheets(vault: UnlockedVault): Promise<void> {
+async function findWordsOfGoneSheets(vault: UnlockedVault): Promise<boolean> {
   const { mainDocumentId, documentId, sessionGeneration: generation } = state;
   const { accountId, vaultKey, keyVersion } = vault;
   const here = (): boolean => generation === state.sessionGeneration;
   const drafted = (await draftedDocuments(accountId)).filter((id) => id !== mainDocumentId && id !== documentId);
-  if (!mainDocumentId || drafted.length === 0 || !here()) return;
+  if (!mainDocumentId || drafted.length === 0 || !here()) return true;
   await sheetNames.listing;
-  if (!sheetNames.listed || !here()) return;
+  if (!sheetNames.listed || !here()) return false;
   const found: WaitingWords[] = [];
   for (const id of drafted.filter((sheet) => !sheetNames.entry(sheet))) {
     // The list may be older than the sheet: only the server's own word counts.
-    const isGone = await api.document(undefined, id).then(() => false, isMissing);
-    if (!here()) return;
+    const isGone = await api.document(undefined, id).then(() => false, (error: unknown) => {
+      if (isMissing(error)) return true;
+      throw error;
+    });
+    if (!here()) return false;
     if (!isGone) continue;
     const own = await loadDraft({ vaultKey, accountId, documentId: id, keyVersion });
     const left = await loadLeftDrafts({ vaultKey, accountId, documentId: id, scope: "" });
-    if (!here()) return;
+    if (!here()) return false;
     for (const { model, sceneId, draftId } of [...(own ? [{ ...own, gone: true }] : []), ...left].flatMap(readText)) {
       const text = textOnly(model);
       if (isEmptyDocumentModel(text)) void clearDraft({ accountId, documentId: id, sceneId, draftId }).catch(() => undefined);
@@ -3274,7 +3301,14 @@ async function findWordsOfGoneSheets(vault: UnlockedVault): Promise<void> {
   waitingWords.push(...found);
   state.pendingImport ??= waitingWords[0]?.model ?? null;
   const next = waitingWords[0];
-  if (next && found.includes(next) && !askedAbout.has(placeOf(next))) void offerImport();
+  if (next && found.includes(next) && !askedAbout.has(placeOf(next))) {
+    // The list may come late, in the middle of a conversion.
+    void (async () => {
+      while (here() && !(state.editor?.isSafePoint() ?? true)) await pause(50);
+      if (here()) await offerImport();
+    })();
+  }
+  return true;
 }
 
 /** The text only: an attachment belongs to the sheet it was put on. */
@@ -3499,7 +3533,7 @@ function askToRemove(id: string, changed = false): void {
       if (id !== state.sheetId) forgetSheet(id); // otherwise the page is about to find out
       return instead(t("このシートは、もうありません。"));
     }
-    const { etag, content, modes, stored } = seen;
+    const { etag, content, modes, stored, hasRecovery } = seen;
     const entry = sheetNames.entry(id);
     const name = sheetNames.nameOf(id) ?? t("追加シート");
     const tag = twinTag(sheetNames.twin(id));
@@ -3508,7 +3542,7 @@ function askToRemove(id: string, changed = false): void {
     return removePage({
       id, name, tag, more: content ? sheetNames.moreOf(id) : "", opens: content !== null, sent: doubt?.etag === etag,
       blank: content?.blank === true, attachments: stored.referencedMediaIds.length, savedAt: stored.updatedAt,
-      open: id === state.sheetId, hidden: entry?.hidden === true, hasRecovery: entry?.hasRecovery === true,
+      open: id === state.sheetId, hidden: entry?.hidden === true, hasRecovery,
       shared: modes.length > 0, changed,
     }, { back: backToOrganize, confirm: () => void removeSheet(vault, id, etag, deletedText(name, tag)) });
   });
@@ -3517,12 +3551,13 @@ function askToRemove(id: string, changed = false): void {
 /** null: it is gone already. `content` is null when it does not open. */
 async function lookAtSheet(vault: UnlockedVault, id: string) {
   try {
-    const [{ data: stored, etag }, { modes }] = await Promise.all([readDocument(id), api.listShareModes(id)]);
+    // The list as it is now, too: a restore point may have been made since it was opened.
+    const [{ data: stored, etag }, { modes }, { sheets }] = await Promise.all([readDocument(id), api.listShareModes(id), api.sheets()]);
     if (stored.accountId !== vault.accountId || !etag || state.unlocked !== vault) throw new Error("not this account's sheet");
     const reader = openSheetReader(vault);
     const content = await reader.describe(stored).catch(() => null).finally(() => reader.close());
     if (content && state.unlocked === vault) sheetNames.note(id, content);
-    return { stored, etag, modes, content };
+    return { stored, etag, modes, content, hasRecovery: sheets.some((sheet) => sheet.id === id && sheet.hasRecovery) };
   } catch (error) {
     if (isMissing(error)) return null;
     throw error;
@@ -3969,6 +4004,7 @@ async function endSession(): Promise<void> {
   const { unlocked: vault } = state;
   if (!vault) return;
   const { accountId } = vault;
+  endVisit(); // a deletion that waits for its turn is not sent for someone who leaves (spec §21)
   // The device forgets the key before anything that takes time: a page
   // closed in the middle must not open again without the passkey (spec §6.4).
   await forgetKeptVaultKey(accountId).catch(() => undefined);
@@ -3995,7 +4031,7 @@ async function endSession(): Promise<void> {
     logoutInDoubt = vault; // not sent; told if the page does not open after all
     return;
   }
-  endVisit(); // the page may be used until the answer is there, but what waits is not sent for someone who leaves
+  endVisit(); // nor is one that was asked for since; the page may be used until the answer is there
   const isOver = await isLoggedOut();
   while (state.switchingSheet) await pause(50);
   if (isAnotherVisit()) return;
@@ -4564,6 +4600,7 @@ function showNewLink(sheetId: string, mode: ShareMode, inDoubt: NewLink | null =
     try {
       const link = await shareLinks.publish(sheetId, mode, () => publishLink(sheetId, mode, awaited, inDoubt));
       if (!link) return frame; // closed or left before anything was changed
+      if (awaited() && !shareLinks.works(sheetId, mode, link)) return { ...frame, body: [paragraph(t("このシートは、もうありません。"))] };
       const page = linkPage(mode, link.url, {
         back: manageSheetShare,
         copy: () => void navigator.clipboard.writeText(link.url).then(() => {

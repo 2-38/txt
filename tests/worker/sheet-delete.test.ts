@@ -279,6 +279,49 @@ describe("deleting one extra sheet", () => {
     expect(await owner.used()).toEqual({ used_bytes: 256, reserved_bytes: 0 });
   });
 
+  it("spec: an attachment that R2 does not give up at first leaves with a later clean-up, and is counted once", async () => {
+    const owner = await account();
+    const [id, other] = [await owner.sheet(), await owner.sheet()];
+    const [media, late, kept, main, archived] = [await owner.upload(id), await owner.upload(id), await owner.upload(other), await owner.upload(), await owner.upload()];
+    await owner.save(`/sheets/${id}`, 1, [media, late]);
+    await owner.save(`/sheets/${other}`, 1, [kept]);
+    await owner.save("/document", 1, [archived]);
+    expect((await owner.call("POST", "/archives", {
+      archiveId: crypto.randomUUID(), formatVersion: 1, keyVersion: 1, sourceRevision: 1,
+      metaNonce: random64(12), metaCiphertext: random64(64), bodyNonce: random64(12), bodyCiphertext: random64(128),
+      referencedMediaIds: [archived],
+      nextDocument: { mutationId: crypto.randomUUID(), encryptedRevision: 2, nonce: random64(12), ciphertext: random64(64) },
+    }, { "if-match": await owner.etagOf("/document") })).status).toBe(201);
+    await owner.save("/document", 3, [main]);
+    const object = (await mediaRow(media))!.object_key;
+    expect((await owner.remove(id)).status).toBe(200);
+    // One is due; the other one was let go only now, and has its 24 hours.
+    await DB.prepare("UPDATE media SET unreferenced_at = 1 WHERE id = ?1").bind(media).run();
+    const others = async () => (await DB.prepare("SELECT * FROM media WHERE account_id = ?1 AND id <> ?2 ORDER BY id").bind(owner.accountId, media).all()).results;
+    const before = await others();
+    let isDown = true;
+    const MEDIA = new Proxy(ENV.MEDIA, { get(target, key) {
+      if (key === "delete" && isDown) return async () => { throw new Error("injected R2 failure"); };
+      const value = Reflect.get(target, key);
+      return typeof value === "function" ? value.bind(target) : value;
+    } });
+    const cleanUp = () => runMaintenance({ ...ENV, MEDIA });
+    for (let n = 0; n < 2; n++) {
+      await cleanUp();
+      expect(await mediaRow(media)).toMatchObject({ state: "deleting" });
+      expect(await owner.used()).toEqual({ used_bytes: 5 * 256, reserved_bytes: 0 });
+    }
+    isDown = false;
+    await Promise.all([cleanUp(), cleanUp(), cleanUp()]);
+    await cleanUp();
+    expect(await mediaRow(media)).toBeNull();
+    expect(await ENV.MEDIA.head(object)).toBeNull();
+    expect(await count("deleted_sheet_media", "media_id", media)).toBe(0);
+    expect(await owner.used()).toEqual({ used_bytes: 4 * 256, reserved_bytes: 0 });
+    expect(await others()).toEqual(before);
+    for (const id of [kept, main, archived]) expect((await owner.call("GET", `/media/${id}/cipher`)).status).toBe(200);
+  });
+
   it("spec: an upload that is under way neither keeps the sheet nor leaks its place", async () => {
     const owner = await account();
     const id = await owner.sheet();

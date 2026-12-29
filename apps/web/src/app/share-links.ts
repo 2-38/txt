@@ -22,18 +22,21 @@ export class ShareLinks {
   private readonly turns = new SerialQueue();
   /** The last link of each kind that was made here, by its id: the key of the sheet is in a link, and this outlives a lock. */
   private readonly last = new Map<string, string>();
+  /** Sheets that were found gone while a link to them may be on its way. */
+  private readonly gone = new Set<string>();
   /** How many requests about each kind wait for their turn or for their answer. */
   private readonly undecided = new Map<string, number>();
 
   /** `make` answers null when it was given up before anything was changed. */
   publish<Link extends { id: string }>(sheetId: string, mode: ShareMode, make: () => Promise<Link | null>): Promise<Link | null> {
     return this.inTurn(sheetId, [mode], async () => {
+      this.gone.delete(sheetId);
       const link = await make().catch((error: unknown) => {
         // The one before it may be dead, now or once the request arrives.
         if (error instanceof LinkInDoubt) this.last.delete(kind(sheetId, mode));
         throw error;
       });
-      if (link) this.last.set(kind(sheetId, mode), link.id);
+      if (link && !this.gone.has(sheetId)) this.last.set(kind(sheetId, mode), link.id);
       return link;
     });
   }
@@ -66,9 +69,16 @@ export class ShareLinks {
     return list;
   }
 
-  /** The sheet is gone, and its links with it. */
+  /** The sheet is gone, and its links with it, also one whose answer is still to come. */
   forget(sheetId: string): void {
+    this.gone.add(sheetId);
     for (const mode of ["read", "edit"] as const) this.last.delete(kind(sheetId, mode));
+  }
+
+  /** A list of the sheets has arrived: whichever is not in it is gone, also one that is not open. */
+  keep(isThere: (sheetId: string) => boolean): void {
+    const sheets = [...this.last.keys(), ...this.undecided.keys()].map((key) => key.slice(0, key.lastIndexOf(":")));
+    for (const sheetId of new Set(sheets)) if (!isThere(sheetId)) this.forget(sheetId);
   }
 
   /** Whether something is under way that may end a link of this kind: until that is over, nobody can say that it `works`. */

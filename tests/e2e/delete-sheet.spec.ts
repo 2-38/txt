@@ -6,6 +6,7 @@
 import { mkdir } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
 import type { Browser, BrowserContext, FileChooser, Page } from "@playwright/test";
+import { prepareShareURL } from "../../packages/protocol/src/sheet-share.ts";
 import { installVirtualAuthenticator } from "./helpers/authenticator.ts";
 import { registerViaOnboarding } from "./helpers/onboarding.ts";
 import { addSheet, closeTray, openAccount, openMore, openOrganize, openSheetId, openSheets, row, selectSheet, tray, trayTitle } from "./helpers/tray.ts";
@@ -354,6 +355,111 @@ test("spec: words taken back while their save was unanswered outlive the sheet a
   await question(page).getByRole("button", { name: "追加シートとして取り込む" }).click();
   await expect(editor(page)).toContainText("残したい行");
   await expect.poll(() => serverSheets(page)).toHaveLength(1);
+});
+
+/** Leaves words on a sheet that is deleted then, and opens the page anew without a list of sheets, until the function it returns is called. */
+async function reopenWithoutList(page: Page, name: string, words: string): Promise<() => Promise<void>> {
+  const id = await newSheet(page, name);
+  await refuseSaves(page);
+  await editor(page).fill(words);
+  await expect(status(page)).toHaveText("端末に保存済み・未同期");
+  await page.waitForTimeout(600);
+  await page.goto("/privacy");
+  expect(await page.evaluate(async (sheet) => {
+    const etag = (await fetch(`/api/v1/sheets/${sheet}`)).headers.get("etag")!;
+    return (await fetch(`/api/v1/sheets/${sheet}`, { method: "DELETE", headers: { "x-txt-request": "1", "if-match": etag } })).status;
+  }, id)).toBe(200);
+  let [isCut, refused] = [true, 0];
+  await page.route(/\/api\/v1\/sheets$/, (route) => {
+    if (!isCut) return route.fallback();
+    refused += 1;
+    return route.abort("internetdisconnected");
+  });
+  await page.goto("/");
+  await expect(editor(page)).toBeVisible({ timeout: 30_000 });
+  await expect.poll(() => refused).toBeGreaterThan(0);
+  await page.waitForTimeout(500);
+  await expect(question(page)).toHaveCount(0);
+  return () => { isCut = false; return page.evaluate(() => { window.dispatchEvent(new Event("online")); }); };
+}
+
+test("spec: words left on a deleted sheet are offered once the list can be had, but not in the middle of a conversion", async ({ page, context }) => {
+  await register(page);
+  await write(page, "メインの文");
+  const restore = await reopenWithoutList(page, "消されるシート", "消されるシートに残した行");
+  await editor(page).press("Control+End");
+  const ime = await context.newCDPSession(page);
+  await ime.send("Input.imeSetComposition", { text: "へんかん", selectionStart: 4, selectionEnd: 4 });
+  const listed = page.waitForResponse(/\/api\/v1\/sheets$/);
+  await restore();
+  await listed;
+  await page.waitForTimeout(1_000);
+  await expect(question(page)).toHaveCount(0);
+  await ime.send("Input.insertText", { text: "変換" });
+  await expect(question(page)).toContainText("消されるシートに残した行", { timeout: 10_000 });
+  await expect(editor(page)).toContainText("変換");
+  await page.waitForTimeout(500);
+  await question(page).getByRole("button", { name: "追加シートとして取り込む" }).click();
+  await expect(editor(page)).toHaveText("消されるシートに残した行");
+  await expect.poll(() => serverSheets(page)).toHaveLength(1);
+  // Taken in once: neither another list nor another start asks again.
+  await restore();
+  await page.reload();
+  await expect(editor(page)).toHaveText(/^(メインの文変換|変換メインの文)$/);
+  await page.waitForTimeout(1_500);
+  await expect(question(page)).toHaveCount(0);
+});
+
+test("spec: a list that comes after a lock brings nothing of the sheets before to the entrance, nor to another account", async ({ page, context }) => {
+  const { client, authenticatorId } = await installVirtualAuthenticator(page, { hasPrf: true });
+  await page.goto("/");
+  const key = await registerViaOnboarding(page); // of the one who comes next
+  await expect(editor(page)).toBeVisible();
+  await write(page, "次の人の文");
+  await context.clearCookies();
+  await page.reload();
+  await registerViaOnboarding(page);
+  await expect(editor(page)).toBeVisible();
+  await page.keyboard.press("Shift");
+  const restore = await reopenWithoutList(page, "消されるシート", "前の人の行");
+  await openMore(page);
+  await row(page, "今すぐロック").click();
+  await expect(page.locator("#gate")).toBeVisible();
+  await client.send("WebAuthn.clearCredentials", { authenticatorId }); // as on a device without the passkeys
+  await restore();
+  await page.waitForTimeout(1_000);
+  await expect(question(page)).toHaveCount(0);
+  await page.locator("#gate").getByText("復旧キーで開く").click();
+  await page.locator("#recovery-input").fill(key);
+  await page.locator("#recovery-submit").click();
+  await page.getByRole("button", { name: "保存しました" }).click();
+  await expect(editor(page)).toHaveText("次の人の文");
+  await restore();
+  await page.waitForTimeout(2_000);
+  await expect(question(page)).toHaveCount(0);
+  expect(await page.content()).not.toContain("前の人の行");
+});
+
+test("spec: the question knows of a restore point that was made after the list was opened", async ({ page, baseURL }) => {
+  await register(page);
+  const id = await newSheet(page, "あとで共同編集");
+  await selectSheet(page, "メイン");
+  await openOrganize(page);
+  const lost = "共同編集の前に戻すための内容も消えます。";
+  await askAbout(page, "あとで共同編集");
+  await expect(tray(page)).not.toContainText(lost);
+  await button(page, "やめる").click();
+  await page.waitForTimeout(400);
+  const { id: link, publicKey } = await prepareShareURL(baseURL!, new Uint8Array(32));
+  expect(await page.evaluate(async ({ sheet, body }) => {
+    const etag = (await fetch(`/api/v1/sheets/${sheet}`)).headers.get("etag")!;
+    return (await fetch(`/api/v1/sheets/${sheet}/shares/edit`, {
+      method: "PUT", headers: { "content-type": "application/json", "x-txt-request": "1", "if-match": etag }, body,
+    })).status;
+  }, { sheet: id, body: JSON.stringify({ id: link, publicKey }) })).toBe(200);
+  await askAbout(page, "あとで共同編集");
+  await expect(tray(page)).toContainText("共有中");
+  await expect(tray(page)).toContainText(lost);
 });
 
 test("spec: words of a closed tab are found after their sheet was deleted elsewhere", async ({ page, context }) => {
@@ -910,6 +1016,115 @@ for (const isLate of [false, true]) {
   });
 }
 
+/** Makes a link to the open sheet, whose answer waits; the list is closed unless `stays`. */
+async function startLink(page: Page, kind: "閲覧用" | "共同編集用", stays = false): Promise<void> {
+  await openMore(page);
+  await row(page, "このシートを共有").click();
+  await row(page, `${kind}リンクを作成`).click();
+  await page.waitForTimeout(400);
+  if (!stays) await closeTray(page);
+}
+
+/** The answer to the first link waits for `go`; the server has made it by then. */
+async function holdLinkAnswer(page: Page): Promise<{ made: () => boolean; go: () => void }> {
+  let [isMade, go] = [false, (): void => undefined];
+  await page.route(/\/shares\/(read|edit)$/, async (route) => {
+    if (route.request().method() !== "PUT" || isMade) return route.fallback();
+    const response = await route.fetch();
+    isMade = true;
+    await new Promise<void>((resolve) => { go = resolve; });
+    await route.fulfill({ response });
+  });
+  return { made: () => isMade, go: () => go() };
+}
+
+for (const kind of ["閲覧用", "共同編集用"] as const) {
+  test(`spec: a link whose sheet the list says is gone is not shown when its answer comes (${kind})`, async ({ page }) => {
+    await register(page);
+    await write(page, "メインの文");
+    const kept = await newSheet(page, "残るシート");
+    const gone = await newSheet(page, "消えるシート");
+    const link = await holdLinkAnswer(page);
+    await startLink(page, kind);
+    await expect.poll(link.made).toBe(true);
+    await selectSheet(page, "メイン");
+    expect(await deleteElsewhere(page, gone)).toBe(200);
+    await openSheets(page); // the list is asked for anew
+    await expect(row(page, "残るシート")).toBeVisible();
+    await page.waitForTimeout(800);
+    await closeTray(page);
+    link.go();
+    await page.waitForTimeout(2_000);
+    await expect(tray(page)).toBeHidden();
+    await expect(editor(page)).toHaveText("メインの文");
+    // The next one, to a sheet that is there, comes up as ever.
+    await selectSheet(page, "残るシート");
+    expect(await makeLink(page, kind)).toContain("#share-v1=");
+    expect(await serverSheets(page)).toEqual([kept]);
+  });
+}
+
+test("spec: a link to a sheet that was only hidden meanwhile is shown when its answer comes, and works", async ({ page, browser }) => {
+  await register(page);
+  await newSheet(page, "隠すシート");
+  const link = await holdLinkAnswer(page);
+  await startLink(page, "閲覧用");
+  await expect.poll(link.made).toBe(true);
+  await selectSheet(page, "メイン");
+  await openOrganize(page);
+  const change = page.waitForResponse((response) => response.request().method() === "PATCH");
+  await tray(page).getByRole("switch").filter({ hasText: "隠すシート" }).click();
+  expect((await change).status()).toBe(200);
+  await closeTray(page);
+  await openOrganize(page); // the list as it is now
+  await page.waitForTimeout(800);
+  await closeTray(page);
+  link.go();
+  const field = tray(page).getByRole("textbox", { name: "共有リンク" });
+  await expect(field).toBeVisible({ timeout: 10_000 });
+  await expect(tray(page)).toContainText("隠すシート");
+  const url = await field.inputValue();
+  await asGuest(browser, async (guest) => {
+    await guest.goto(url);
+    await expect(editor(guest)).toHaveText("隠すシート");
+  });
+});
+
+test("spec: whoever waits for a link to a sheet that is deleted meanwhile is told so, and gets none", async ({ page }) => {
+  await register(page);
+  await write(page, "メインの文");
+  const id = await newSheet(page, "消えるシート");
+  const link = await holdLinkAnswer(page);
+  await startLink(page, "閲覧用", true);
+  await expect.poll(link.made).toBe(true);
+  expect(await deleteElsewhere(page, id)).toBe(200);
+  await page.waitForResponse((response) => response.url().endsWith("/api/v1/sheets"), { timeout: 20_000 });
+  await page.waitForTimeout(300);
+  link.go();
+  await expect(tray(page)).toContainText("このシートは、もうありません。");
+  await expect(tray(page).getByRole("textbox")).toHaveCount(0);
+  await page.waitForTimeout(400);
+  await closeTray(page);
+  await expect.poll(() => openSheetId(page), { timeout: 20_000 }).toBeNull();
+  await expect(toast(page)).toHaveText("このシートは、ほかの画面で削除されました。");
+});
+
+test("spec: a list that cannot be had says nothing about a link: it is shown when its answer comes", async ({ page }) => {
+  await register(page);
+  await newSheet(page, "残るシート");
+  const link = await holdLinkAnswer(page);
+  await startLink(page, "閲覧用");
+  await expect.poll(link.made).toBe(true);
+  await selectSheet(page, "メイン");
+  await page.route(/\/api\/v1\/sheets$/, (route) => route.abort("internetdisconnected"));
+  await openOrganize(page);
+  await page.waitForTimeout(800);
+  await closeTray(page);
+  link.go();
+  await expect(tray(page).getByRole("textbox", { name: "共有リンク" })).toBeVisible({ timeout: 10_000 });
+  await expect(tray(page)).toContainText("残るシート");
+});
+
 for (const end of ["is not answered", "is done", "is refused", "is refused, and the link was ended elsewhere"] as const) {
   test(`spec: a link that was still on its way waits for the deletion of its sheet: it ${end}`, async ({ page }) => {
     await register(page);
@@ -1281,6 +1496,41 @@ for (const how of ["lose", "answer"] as const) {
   });
 }
 
+test("spec: a deletion whose turn comes while a logout still sends what is left is not sent either", async ({ page }) => {
+  await register(page);
+  await write(page, "メインの文");
+  const id = await newSheet(page, "残るシート");
+  const link = await holdRequests(page, /\/shares\/read$/, "PUT");
+  const deletion = await holdRequests(page, ONE_SHEET, "DELETE");
+  const save = await holdRequests(page, /\/api\/v1\/document$/, "PUT");
+  const logout = await holdRequests(page, /\/api\/v1\/session$/, "DELETE");
+  await openMore(page);
+  await row(page, "このシートを共有").click();
+  await row(page, "閲覧用リンクを作成").click();
+  await expect.poll(() => link.seen.length).toBe(1);
+  await closeTray(page);
+  await selectSheet(page, "メイン");
+  await startRemoval(page, "残るシート");
+  await editor(page).fill("メインの文と、最後の行");
+  await openAccount(page);
+  await row(page, "ログアウト").click();
+  await expect.poll(() => save.seen.length).toBe(1);
+  await page.waitForTimeout(300);
+  expect(logout.seen).toEqual([]);
+  link.go("answer");
+  await page.waitForTimeout(1_000);
+  expect(deletion.seen).toEqual([]);
+  save.go("answer");
+  await expect.poll(() => logout.seen.length).toBe(1);
+  logout.go("answer");
+  const gate = page.locator("#gate");
+  await expect(gate).toBeVisible();
+  await gate.getByRole("button", { name: "パスキーで開く" }).click();
+  await expect(editor(page)).toHaveText("メインの文と、最後の行");
+  expect(deletion.seen).toEqual([]);
+  expect(await serverSheets(page)).toEqual([id]);
+});
+
 /** What the page says while text is only on the screen, a logout waits for its answer and the owner is asked about a lock. */
 const LAST_WORDS = {
   ja: {
@@ -1471,7 +1721,7 @@ for (const locale of ["ja", "en"] as const) {
 
   test(`spec: what was not known of a deletion is not told any more once it is, and what is still true of another sheet is (${locale})`, async ({ page }) => {
     const { ids, send, close } = await prepare(page);
-    let isCut = true;
+    let isCut = false;
     const answers = new Map<string, () => void>();
     await page.route(ONE_SHEET, async (route) => {
       if (route.request().method() !== "DELETE") return route.fallback();
@@ -1488,6 +1738,7 @@ for (const locale of ["ja", "en"] as const) {
     await send("ほかの紙"); // waits for its turn
     await close();
     const words = await recordWords(page);
+    isCut = true; // from here on: the question about a sheet asks for the list as well
     answers.get(ids.gone)!();
     await expect(toast(page)).toHaveText(say.inDoubt, { timeout: 20_000 });
     await expect.poll(() => answers.has(ids.other)).toBe(true);

@@ -77,9 +77,13 @@ async function purgeDeadCredentials(env: Env, now: number): Promise<void> {
 async function cleanUnreferencedMedia(env: Env, now: number): Promise<void> {
   const graceMs = Number(env.MEDIA_GRACE_MS) || 24 * 60 * 60 * 1000;
   const cutoff = now - graceMs;
+  // Also what an earlier run has claimed here and R2 did not give up then: its
+  // bytes still count as used. An upload that is cleaned up has an expiry
+  // instead, holds a reservation, and is left to `cleanStaleUploads`.
   const rows = await env.DB.prepare(
-    `SELECT m.id, m.object_key, m.account_id, m.cipher_bytes FROM media m
-      WHERE m.state = 'ready' AND m.unreferenced_at IS NOT NULL AND m.unreferenced_at < ?1
+    `SELECT m.id, m.object_key, m.account_id, m.cipher_bytes, m.state FROM media m
+      WHERE (m.state = 'ready' OR (m.state = 'deleting' AND m.expires_at IS NULL AND m.reservation_held = 0))
+        AND m.unreferenced_at IS NOT NULL AND m.unreferenced_at < ?1
         AND NOT EXISTS (SELECT 1 FROM document_media dm WHERE dm.media_id = m.id)
         AND NOT EXISTS (SELECT 1 FROM archive_media am WHERE am.media_id = m.id)
         AND NOT EXISTS (SELECT 1 FROM sheet_media sm WHERE sm.media_id = m.id)
@@ -87,32 +91,32 @@ async function cleanUnreferencedMedia(env: Env, now: number): Promise<void> {
       LIMIT ?2`,
   )
     .bind(cutoff, MEDIA_BATCH)
-    .all<{ id: string; object_key: string; account_id: string; cipher_bytes: number }>();
+    .all<{ id: string; object_key: string; account_id: string; cipher_bytes: number; state: string }>();
 
   for (const media of rows.results ?? []) {
     // Re-confirm inside a transaction: a re-reference (live document or
     // archive) that succeeded first must win, and such an object is never deleted.
     const stillUnreferenced = await env.DB.prepare(
       `SELECT 1 FROM media m
-        WHERE m.id = ?1 AND m.state = 'ready' AND m.unreferenced_at IS NOT NULL
+        WHERE m.id = ?1 AND m.state = ?2 AND m.unreferenced_at IS NOT NULL
           AND NOT EXISTS (SELECT 1 FROM document_media dm WHERE dm.media_id = m.id)
           AND NOT EXISTS (SELECT 1 FROM archive_media am WHERE am.media_id = m.id)
           AND NOT EXISTS (SELECT 1 FROM sheet_media sm WHERE sm.media_id = m.id)
           AND NOT EXISTS (SELECT 1 FROM sheet_recovery_media sr WHERE sr.media_id = m.id)`,
     )
-      .bind(media.id)
+      .bind(media.id, media.state)
       .first();
     if (!stillUnreferenced) continue;
 
     const claimed = await env.DB.prepare(
       `UPDATE media SET state = 'deleting'
-        WHERE id = ?1 AND state = 'ready' AND unreferenced_at IS NOT NULL
+        WHERE id = ?1 AND state = ?2 AND unreferenced_at IS NOT NULL
           AND NOT EXISTS (SELECT 1 FROM document_media dm WHERE dm.media_id = media.id)
           AND NOT EXISTS (SELECT 1 FROM archive_media am WHERE am.media_id = media.id)
           AND NOT EXISTS (SELECT 1 FROM sheet_media sm WHERE sm.media_id = media.id)
           AND NOT EXISTS (SELECT 1 FROM sheet_recovery_media sr WHERE sr.media_id = media.id)`,
     )
-      .bind(media.id)
+      .bind(media.id, media.state)
       .run();
     if ((claimed.meta.changes ?? 0) !== 1) continue;
 
@@ -125,10 +129,12 @@ async function cleanUnreferencedMedia(env: Env, now: number): Promise<void> {
     await env.DB.batch([
       env.DB.prepare(`DELETE FROM document_media WHERE media_id = ?1`).bind(media.id),
       env.DB.prepare(`DELETE FROM archive_media WHERE media_id = ?1`).bind(media.id),
-      env.DB.prepare(`DELETE FROM media WHERE id = ?1 AND state = 'deleting'`).bind(media.id),
+      // Counted off once: another run may have got here with the same row.
       env.DB.prepare(
-        `UPDATE storage_usage SET used_bytes = MAX(used_bytes - ?2, 0) WHERE account_id = ?1`,
-      ).bind(media.account_id, media.cipher_bytes),
+        `UPDATE storage_usage SET used_bytes = MAX(used_bytes - ?2, 0)
+          WHERE account_id = ?1 AND EXISTS (SELECT 1 FROM media WHERE id = ?3 AND state = 'deleting')`,
+      ).bind(media.account_id, media.cipher_bytes, media.id),
+      env.DB.prepare(`DELETE FROM media WHERE id = ?1 AND state = 'deleting'`).bind(media.id),
     ]);
   }
 }

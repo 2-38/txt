@@ -46,6 +46,40 @@ describe("links on their way", () => {
     expect(server).toEqual(["two"]);
   });
 
+  it("spec: a link whose answer comes after its sheet was found deleted does not work", async () => {
+    const links = new ShareLinks();
+    const server: string[] = [];
+    const [late, other] = [link("late", server), link("other", server)];
+    const made = links.publish(SHEET, "read", late.make);
+    const kept = links.publish("sheet-b", "read", other.make);
+    await settle();
+    links.forget(SHEET);
+    await late.arrive();
+    await other.arrive();
+    expect(links.works(SHEET, "read", (await made)!)).toBe(false);
+    expect(links.works("sheet-b", "read", (await kept)!)).toBe(true);
+  });
+
+  it("spec: a list without a sheet ends its links, shown or on their way, and leaves those of others", async () => {
+    const links = new ShareLinks();
+    const server: string[] = [];
+    const shown = await links.publish(SHEET, "read", async () => ({ id: "shown" }));
+    const kept = await links.publish("sheet-b", "read", async () => ({ id: "kept" }));
+    const [late, next] = [link("late", server), link("next", server)];
+    const made = links.publish(SHEET, "edit", late.make);
+    const other = links.publish("sheet-b", "edit", next.make);
+    await settle();
+    links.keep(() => true);
+    expect(links.works(SHEET, "read", shown!)).toBe(true);
+    links.keep((id) => id === "sheet-b");
+    await late.arrive();
+    await next.arrive();
+    expect(links.works(SHEET, "read", shown!)).toBe(false);
+    expect(links.works(SHEET, "edit", (await made)!)).toBe(false);
+    expect(links.works("sheet-b", "read", kept!)).toBe(true);
+    expect(links.works("sheet-b", "edit", (await other)!)).toBe(true);
+  });
+
   it("spec: a link works until another one of its kind, for its sheet, has replaced it", async () => {
     const links = new ShareLinks();
     const read = await links.publish(SHEET, "read", async () => ({ id: "read" }));
