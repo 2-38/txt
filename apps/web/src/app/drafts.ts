@@ -114,12 +114,27 @@ const lockName = (tab: string): string => `txt-tab:${tab}`;
 
 /** Identity used to key the draft: tab-scoped so tabs never clobber each other. */
 export function tabId(): string {
-  return sessionStorage.getItem(TAB_KEY) ?? renameTab();
+  if (nameHere) return nameHere;
+  try {
+    const kept = sessionStorage.getItem(TAB_KEY);
+    if (kept) return kept;
+  } catch {
+    // The browser keeps nothing for this page.
+  }
+  return renameTab();
 }
+
+/** The name, where the browser does not keep it: it lasts as long as the page. */
+let nameHere: string | null = null;
 
 function renameTab(): string {
   const value = crypto.randomUUID();
-  sessionStorage.setItem(TAB_KEY, value);
+  try {
+    sessionStorage.setItem(TAB_KEY, value);
+    nameHere = null;
+  } catch {
+    nameHere = value;
+  }
   return value;
 }
 
@@ -154,6 +169,12 @@ export function releaseTab(): void {
   claim = null;
 }
 
+/** This tab's name, for its drafts. While it is in doubt, the old one may be a duplicated tab's by now. */
+async function settledTab(): Promise<string> {
+  if (claim) await claim;
+  return tabId();
+}
+
 const nothing = (): void => undefined;
 
 /** null: another page has it. */
@@ -184,6 +205,28 @@ async function openTabs(): Promise<Set<string | undefined> | null> {
 /* Drafts                                                              */
 /* ------------------------------------------------------------------ */
 
+/** `sceneId`: where exactly. Otherwise it is this tab's own place, whatever its name is by then; `scope` begins it. */
+interface DraftPlace {
+  sceneId?: string;
+  scope?: "shared:";
+}
+
+/** A lock wipes the key where it is. Nothing is sealed, and nothing judged unreadable, with what is left then. */
+function assertUnlocked(vaultKey: Uint8Array): void {
+  if (!vaultKey.some((byte) => byte !== 0)) throw new Error("locked");
+}
+
+/** Lends `work` the key as it is now, whatever a lock does to it meanwhile, and wipes the copy in any case. */
+async function withKey<T>(vaultKey: Uint8Array, work: (key: Uint8Array) => Promise<T>): Promise<T> {
+  assertUnlocked(vaultKey);
+  const key = vaultKey.slice();
+  try {
+    return await work(key);
+  } finally {
+    key.fill(0);
+  }
+}
+
 export async function saveDraft(options: {
   vaultKey: Uint8Array;
   accountId: string;
@@ -193,13 +236,14 @@ export async function saveDraft(options: {
   mutationIds: string[];
   keyVersion: number;
   provisional: boolean;
-  sceneId?: string;
-}): Promise<void> {
+} & DraftPlace): Promise<void> {
+  assertUnlocked(options.vaultKey);
   const draftId = crypto.randomUUID();
   // Read once: the tab may get another name while this is being encrypted, and
   // a draft that is kept under another name than it was sealed for never opens.
-  const tab = tabId();
-  const sceneId = options.sceneId ?? tab;
+  const naming = settledTab();
+  // Before anything is waited for: all that is needed of the VaultKey is taken
+  // from it here, and a lock may wipe it from then on.
   const draftKey = await deriveDraftKey(
     options.vaultKey,
     draftId,
@@ -207,19 +251,22 @@ export async function saveDraft(options: {
     options.documentId,
     options.keyVersion,
   );
-  const aad = draftAad(
-    options.accountId,
-    options.documentId,
-    sceneId,
-    1,
-  );
+  let tab: string;
+  let sceneId: string;
   const nonce = randomBytes(12);
-  const ciphertext = await aesGcmEncrypt(
-    draftKey,
-    nonce,
-    new TextEncoder().encode(options.plaintextDocument),
-    aad,
-  );
+  let ciphertext: Uint8Array;
+  try {
+    tab = await naming;
+    sceneId = options.sceneId ?? (options.scope ?? "") + tab;
+    ciphertext = await aesGcmEncrypt(
+      draftKey,
+      nonce,
+      new TextEncoder().encode(options.plaintextDocument),
+      draftAad(options.accountId, options.documentId, sceneId, 1),
+    );
+  } finally {
+    draftKey.fill(0);
+  }
   const record: DraftRecord = {
     accountId: options.accountId,
     documentId: options.documentId,
@@ -250,14 +297,17 @@ export interface Draft {
   provisional: boolean;
 }
 
-export async function loadDraft(options: {
+export function loadDraft(options: {
   vaultKey: Uint8Array;
   accountId: string;
   documentId: string;
   keyVersion: number;
-  sceneId?: string;
-}): Promise<Draft | null> {
-  const sceneId = options.sceneId ?? tabId();
+} & DraftPlace): Promise<Draft | null> {
+  return withKey(options.vaultKey, (vaultKey) => readDraft({ ...options, vaultKey }));
+}
+
+async function readDraft(options: Parameters<typeof loadDraft>[0]): Promise<Draft | null> {
+  const sceneId = options.sceneId ?? (options.scope ?? "") + await settledTab();
   const record = await tx<DraftRecord | undefined>("readonly", (store) =>
     store.get([options.accountId, options.documentId, sceneId]),
   );
@@ -282,12 +332,16 @@ export interface LeftDraft extends Draft {
  * they are those of whole tabs, this one excepted. What does not open is left
  * alone: nobody has seen it.
  */
-export async function loadLeftDrafts(options: {
+export function loadLeftDrafts(options: {
   vaultKey: Uint8Array;
   accountId: string;
   documentId: string;
   scope: "" | "shared:" | "blank:";
 }): Promise<LeftDraft[]> {
+  return withKey(options.vaultKey, (vaultKey) => readLeftDrafts({ ...options, vaultKey }));
+}
+
+async function readLeftDrafts(options: Parameters<typeof loadLeftDrafts>[0]): Promise<LeftDraft[]> {
   const { accountId, documentId, scope, vaultKey } = options;
   const range = IDBKeyRange.bound([accountId, documentId, scope], [accountId, documentId, `${scope}\uffff`]);
   const [records, open] = await Promise.all([
@@ -312,12 +366,17 @@ async function openDraft(record: DraftRecord, vaultKey: Uint8Array): Promise<Dra
   const { accountId, documentId, tabId: sceneId, draftId, keyVersion } = record;
   try {
     const draftKey = await deriveDraftKey(vaultKey, draftId, accountId, documentId, keyVersion);
-    const plaintext = await aesGcmDecrypt(
-      draftKey,
-      fromBase64Url(record.nonce),
-      fromBase64Url(record.ciphertext),
-      draftAad(accountId, documentId, sceneId, 1),
-    );
+    let plaintext: Uint8Array;
+    try {
+      plaintext = await aesGcmDecrypt(
+        draftKey,
+        fromBase64Url(record.nonce),
+        fromBase64Url(record.ciphertext),
+        draftAad(accountId, documentId, sceneId, 1),
+      );
+    } finally {
+      draftKey.fill(0);
+    }
     return {
       sceneId,
       draftId,
@@ -335,11 +394,10 @@ async function openDraft(record: DraftRecord, vaultKey: Uint8Array): Promise<Dra
 export async function clearDraft(options: {
   accountId: string;
   documentId: string;
-  sceneId?: string;
   /** Only while it is still this one: its tab may have come back and written on. */
   draftId?: string;
-}): Promise<void> {
-  const key = [options.accountId, options.documentId, options.sceneId ?? tabId()];
+} & DraftPlace): Promise<void> {
+  const key = [options.accountId, options.documentId, options.sceneId ?? (options.scope ?? "") + await settledTab()];
   await tx("readwrite", (store): IDBRequest => {
     if (options.draftId === undefined) return store.delete(key);
     const kept: IDBRequest<DraftRecord | undefined> = store.get(key);

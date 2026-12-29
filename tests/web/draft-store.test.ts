@@ -42,6 +42,7 @@ class Device {
       objectStore: () => ({
         put: (record: DraftRecord) => { work = () => void this.records.set(record.tabId, record); return request; },
         get: (key: string[]) => { work = () => this.records.get(key[2]!); return request; },
+        delete: (key: string[]) => { work = () => void this.records.delete(key[2]!); return request; },
         getAll: () => { work = () => [...this.records.values()]; return request; },
       }),
     };
@@ -85,6 +86,114 @@ describe("drafts on the device", () => {
     await page.claimTab(true); // a tab that comes back and finds its name taken
     await written;
     expect((await page.loadDraft({ ...SHEET, sceneId: "first" }))?.documentJson).toBe("text");
+  });
+
+  it("spec: a page that comes back writes and deletes nothing under its old name while that is in doubt", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    // The name was given to a duplicated tab in the meantime; every other one is free.
+    vi.stubGlobal("navigator", { locks: { request: (name: string, { signal }: { signal: AbortSignal }, hold: () => Promise<void>) =>
+      name === "txt-tab:first"
+        ? new Promise((_, reject) => { signal.addEventListener("abort", () => reject(signal.reason)); })
+        : hold() } });
+    const page = await openPage();
+    const theirs = { tabId: "first", draftId: "theirs" } as DraftRecord;
+    const theirsShared = { tabId: "shared:first", draftId: "theirs too" } as DraftRecord;
+    for (const record of [theirs, theirsShared]) device.records.set(record.tabId, record);
+    const claimed = page.claimTab();
+    const work = Promise.all([
+      page.saveDraft(draftOf("mine")), page.saveDraft({ ...draftOf("mine, shared"), scope: "shared:" }),
+      page.clearDraft(SHEET), page.clearDraft({ ...SHEET, scope: "shared:" }),
+    ]);
+    await vi.advanceTimersByTimeAsync(1_500);
+    await Promise.all([claimed, work]);
+    expect(device.records.get("first")).toBe(theirs);
+    expect(device.records.get("shared:first")).toBe(theirsShared);
+
+    await page.saveDraft({ ...draftOf("mine, shared"), scope: "shared:" });
+    expect(page.tabId()).not.toBe("first");
+    expect((await page.loadDraft({ ...SHEET, scope: "shared:" }))?.documentJson).toBe("mine, shared");
+    expect(device.records.get("shared:first")).toBe(theirsShared);
+  });
+
+  describe("a lock in the meantime", () => {
+    /** A key as the page holds it: the lock ends it. `copies`: what was made of it. */
+    const keyOfPage = () => {
+      const key = SHEET.vaultKey.slice();
+      const copies: Uint8Array[] = [];
+      key.slice = (...range) => {
+        const copy = Uint8Array.prototype.slice.apply(key, range) as Uint8Array<ArrayBuffer>;
+        copies.push(copy);
+        return copy;
+      };
+      return { key, copies, lock: () => { key.fill(0); } };
+    };
+    const isGone = (copies: Uint8Array[]): boolean => copies.every((copy) => copy.every((byte) => byte === 0));
+
+    it("spec: a draft that is being written opens again with the key of its owner", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      vi.stubGlobal("navigator", { locks: { request: (name: string, { signal }: { signal: AbortSignal }, hold: () => Promise<void>) =>
+        name === "txt-tab:first"
+          ? new Promise((_, reject) => { signal.addEventListener("abort", () => reject(signal.reason)); })
+          : hold() } });
+      const page = await openPage();
+      const claimed = page.claimTab(); // takes a moment
+      const { key, copies, lock } = keyOfPage();
+      const written = page.saveDraft({ ...draftOf("text"), vaultKey: key });
+      lock();
+      await vi.advanceTimersByTimeAsync(1_500);
+      await Promise.all([claimed, written]);
+      expect((await page.loadDraft(SHEET))?.documentJson).toBe("text");
+      expect(isGone(copies)).toBe(true);
+    });
+
+    it("spec: a draft that is being read is opened, and stays on the device", async () => {
+      const page = await openPage();
+      await page.saveDraft(draftOf("text"));
+      for (const read of [
+        async (vaultKey: Uint8Array) => (await page.loadDraft({ ...SHEET, vaultKey }))?.documentJson,
+        async (vaultKey: Uint8Array) => (await page.loadLeftDrafts({ ...SHEET, vaultKey, scope: "" }))[0]?.documentJson,
+      ]) {
+        const { key, copies, lock } = keyOfPage();
+        const text = read(key);
+        lock();
+        expect(await text).toBe("text");
+        expect(copies).toHaveLength(1);
+        expect(isGone(copies)).toBe(true);
+        expect(device.records.size).toBe(1);
+        inTab("second"); // the first one is closed
+        const record = device.records.get("first")!;
+        device.records.set("first", { ...record, savedAt: record.savedAt - 61_000 });
+      }
+    });
+
+    it("spec: once it is locked nothing is written, and what is there stays as it is", async () => {
+      const page = await openPage();
+      await page.saveDraft(draftOf("text"));
+      const before = device.records.get("first");
+      const { key, lock } = keyOfPage();
+      lock();
+      await expect(page.saveDraft({ ...draftOf("late"), vaultKey: key })).rejects.toThrow("locked");
+      await expect(page.loadDraft({ ...SHEET, vaultKey: key })).rejects.toThrow("locked");
+      await expect(page.loadLeftDrafts({ ...SHEET, vaultKey: key, scope: "" })).rejects.toThrow("locked");
+      expect(device.records.get("first")).toBe(before);
+    });
+
+    it("spec: no copy of the key outlives a device that fails, and the page goes on with its own", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const page = await openPage();
+      await page.saveDraft(draftOf("text"));
+      device.hangs = "open";
+      const { key, copies } = keyOfPage();
+      const failed = Promise.allSettled([
+        page.loadDraft({ ...SHEET, vaultKey: key }), page.loadLeftDrafts({ ...SHEET, vaultKey: key, scope: "" }),
+      ]);
+      await vi.advanceTimersByTimeAsync(11_000);
+      expect((await failed).map(({ status }) => status)).toEqual(["rejected", "rejected"]);
+      expect(copies).toHaveLength(2);
+      expect(isGone(copies)).toBe(true);
+      device.hangs = null;
+      expect((await page.loadDraft({ ...SHEET, vaultKey: key }))?.documentJson).toBe("text");
+    });
   });
 
   it("spec: an open tab that could not hold its name is never surely gone", async () => {

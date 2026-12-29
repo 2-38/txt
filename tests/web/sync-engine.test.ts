@@ -1491,4 +1491,48 @@ describe("SyncEngine", () => {
       h.engine.stop();
     }
   });
+
+  it("spec: words that wait for a composition to end are not on their way, and nothing says so", async () => {
+    vi.spyOn(api, "document").mockResolvedValue(notModified);
+    const put = vi.spyOn(api, "putDocument").mockResolvedValue({ etag: etag(6), revision: 6, mutationId: "x", updatedAt: 0 });
+    draftStore.full = true;
+    const h = start({ revision: 5, text: "v5" });
+    h.type("settled");
+    h.editor.safe = false; // the next word is being composed already
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(put).not.toHaveBeenCalled();
+    expect(h.states.at(-1)).toBe("unstored");
+
+    // Known to be full before the word was settled.
+    const known = start({ revision: 5, text: "v5" });
+    known.type("one");
+    await vi.advanceTimersByTimeAsync(250);
+    expect(known.states.at(-1)).toBe("saving");
+    known.editor.safe = false;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(known.states.at(-1)).toBe("unstored");
+    known.editor.safe = true;
+    known.engine.noteCommittedChange();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(known.states.at(-1)).toMatch(/^(saved|idle)$/);
+    h.engine.stop();
+    known.engine.stop();
+  });
+
+  it("spec: the draft learns of a save that is sent after it was written", async () => {
+    vi.spyOn(api, "document").mockResolvedValue(notModified);
+    const sent: string[] = [];
+    vi.spyOn(api, "putDocument").mockImplementation((body) => {
+      sent.push(String(body.mutationId));
+      return new Promise(() => undefined);
+    });
+    const h = start({ revision: 5, text: "v5" });
+    h.type("v5 a");
+    await h.engine.persistDraftNow();
+    expect(draftStore.mutationIds).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(sent).toHaveLength(1);
+    expect(draftStore.mutationIds).toEqual(sent);
+    h.engine.stop();
+  });
 });

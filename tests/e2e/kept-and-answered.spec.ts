@@ -251,3 +251,70 @@ test("spec: a new link whose request hangs is found and shown once the wait is g
     await expect(editor(guest)).toHaveText("集まりの相談");
   });
 });
+
+test("spec: a link for reading opens where the browser keeps nothing for a page", async ({ page, browser }) => {
+  await register(page);
+  await addSheet(page);
+  await write(page, "集まりの相談");
+  await saved(page);
+  const url = await shareLink(page, "閲覧用リンクを作成");
+  await onPhone(browser, async (guest) => {
+    await guest.addInitScript(() => {
+      for (const name of ["sessionStorage", "localStorage", "indexedDB"]) {
+        Object.defineProperty(window, name, { get: () => { throw new DOMException("blocked", "SecurityError"); } });
+      }
+    });
+    await guest.goto(url);
+    await expect(editor(guest)).toHaveText("集まりの相談");
+    await expect(guest.locator("#guest-mode")).toHaveText("閲覧専用");
+  });
+});
+
+test("spec: a shared page the Back button brings back leaves the draft of its duplicate alone", async ({ page, browser }) => {
+  await register(page);
+  await addSheet(page);
+  await write(page, "集まりの相談");
+  await saved(page);
+  const url = await shareLink(page, "共同編集用リンクを作成");
+  const context = await browser.newContext({ locale: "ja-JP" });
+  try {
+    const first = await context.newPage();
+    await first.goto(url);
+    await expect(editor(first)).toHaveText("集まりの相談");
+    const tell = (type: string) => first.evaluate((name) => {
+      window.dispatchEvent(new PageTransitionEvent(name, { persisted: true }));
+    }, type);
+    await tell("pagehide");
+    // It comes with a copy of the name, which is free at this moment.
+    const opened = context.waitForEvent("page");
+    await first.evaluate((address) => { window.open(address); }, url);
+    const copy = await opened;
+    await expect(editor(copy)).toHaveText("集まりの相談");
+    await cut(copy);
+    await write(copy, "・複製したページの行");
+    await isKept(copy);
+
+    await cut(first);
+    await tell("pageshow");
+    await write(first, "・戻ったページの行"); // while the name is still being settled
+    await isKept(first);
+    const scenes = () => first.evaluate(() => new Promise<string[]>((resolve, reject) => {
+      const open = indexedDB.open("txt-drafts");
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const all = open.result.transaction("drafts").objectStore("drafts").getAllKeys();
+        all.onsuccess = () => { open.result.close(); resolve((all.result as string[][]).map((key) => key[2]!)); };
+      };
+    }));
+    await expect.poll(async () => (await scenes()).filter((scene) => scene.startsWith("shared:")).length).toBe(2);
+    expect(await scenes()).toHaveLength(2);
+    // The duplicate finds its own words again.
+    await copy.reload();
+    await expect(question(copy)).toContainText("前回の続きがあります。");
+    await copy.waitForTimeout(450); // no answer by a tap that was meant for something else (§4.2)
+    await question(copy).getByRole("button", { name: "採用する" }).click();
+    await expect(editor(copy)).toHaveText("集まりの相談・複製したページの行");
+  } finally {
+    await context.close();
+  }
+});

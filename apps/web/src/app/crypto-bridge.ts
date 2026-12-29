@@ -61,6 +61,7 @@ export class CryptoBridge {
     const data = event.data as Record<string, unknown>;
     const type = data.type as string;
     this.runs = true;
+    this.isMissing = false; // it was only late
     if (type === "unlocked") {
       this.resolveUnlocked?.();
       this.resolveUnlocked = null;

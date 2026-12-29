@@ -71,6 +71,13 @@ const isKept = (page: Page) => expect.poll(async () => {
   return length > 0 && await status(page).textContent() === KEPT;
 }).toBe(true);
 
+/** The first try to send it has failed as well: the draft names that save by now, and stays as it is. */
+async function atRest(page: Page): Promise<Kept[]> {
+  await isKept(page);
+  await page.waitForTimeout(600);
+  return drafts(page);
+}
+
 /** Writes without a connection and closes the tab, as soon as the device has it. */
 async function writeAndClose(page: Page, text: string): Promise<void> {
   await cut(page);
@@ -154,8 +161,7 @@ test.describe("text of a tab that is closed", () => {
     await saved(page);
     await cut(page);
     await write(page, "・はじめのタブ");
-    await isKept(page);
-    const [first] = await drafts(page);
+    const [first] = await atRest(page);
 
     // Comes with a copy of what the first one has in its session storage.
     const opened = context.waitForEvent("page");
@@ -288,8 +294,7 @@ test.describe("text of a tab that is closed", () => {
     // The same, and the sheet has gone on since.
     await cut(second);
     await write(second, "\n三行目");
-    await isKept(second);
-    const [kept] = await drafts(second);
+    const [kept] = await atRest(second);
     const third = await another(context);
     await write(third, "\n三行目\n四行目");
     await saved(third);

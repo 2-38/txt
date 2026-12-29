@@ -95,6 +95,9 @@ async function retryDelay(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+const isTransient = (error: unknown): boolean => error instanceof TypeError ||
+  (error instanceof ApiRequestError && (error.status === 408 || error.status === 429 || error.status >= 500));
+
 /** Retry only the already-encrypted, idempotent part; never regenerate a nonce. */
 async function uploadPart(mediaId: string, part: number, bytes: Uint8Array, signal: AbortSignal): Promise<void> {
   let transientFailures = 0;
@@ -139,9 +142,7 @@ async function uploadPart(mediaId: string, part: number, bytes: Uint8Array, sign
             break;
           } catch (pollError) {
             signal.throwIfAborted();
-            const retryable = pollError instanceof TypeError || (pollError instanceof ApiRequestError &&
-              (pollError.status === 408 || pollError.status === 429 || pollError.status >= 500));
-            if (!retryable || transientFailures >= 2) throw pollError;
+            if (!isTransient(pollError) || transientFailures >= 2) throw pollError;
             await retryDelay(1000 * ++transientFailures, signal);
           }
         }
@@ -154,10 +155,25 @@ async function uploadPart(mediaId: string, part: number, bytes: Uint8Array, sign
         }
         continue;
       }
-      const retryable = error instanceof TypeError || (error instanceof ApiRequestError &&
-        (error.status === 408 || error.status === 429 || error.status >= 500));
-      if (!retryable || transientFailures >= 2) throw error;
+      if (!isTransient(error) || transientFailures >= 2) throw error;
       await retryDelay(1000 * ++transientFailures, signal);
+    }
+  }
+}
+
+/**
+ * Without an answer the room for the file may be taken all the same. Asked for
+ * again under the same id the server gives the same upload: also when it was
+ * stopped meanwhile, because only then can it be given back.
+ */
+async function startUpload(...request: Parameters<typeof api.startUpload>): ReturnType<typeof api.startUpload> {
+  for (let failures = 0; ;) {
+    try {
+      return await api.startUpload(...request);
+    } catch (error) {
+      if (!isTransient(error) || failures >= 2) throw error;
+      const wait = 1000 * ++failures;
+      await new Promise((resolve) => { setTimeout(resolve, wait); });
     }
   }
 }
@@ -185,7 +201,7 @@ export async function uploadFile(options: {
   const noncePrefix = randomBytes(8);
   const fileKey = toBase64Url(fileKeyBytes);
 
-  const start = await api.startUpload({
+  const start = await startUpload({
     clientUploadId: crypto.randomUUID(),
     cipherBytes,
     cryptoFormat: 1,

@@ -64,6 +64,22 @@ describe("a request that is never answered", () => {
     expect((ended as { error: unknown }).error).toBeInstanceOf(TypeError);
   });
 
+  it("spec: a refusal is one, though what the server says about it never comes through", async () => {
+    for (const status of [401, 413, 422]) {
+      for (const isCutOff of [true, false]) {
+        vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => new Response(new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('{"error":'));
+            if (isCutOff) controller.error(new TypeError("network error"));
+            else init?.signal?.addEventListener("abort", () => controller.error(init.signal!.reason));
+          },
+        }), { status, headers: { "content-type": "application/json" } })));
+        const ended = await outcome(api.putDocument({ ciphertext: "short" }, '"e"'), 60_000);
+        expect((ended as { error: unknown }).error).toMatchObject({ status });
+      }
+    }
+  });
+
   it("spec: an answer that goes on arriving is waited for, however slowly it comes", async () => {
     const letters = [...JSON.stringify({ sheets: [], limit: 8 })];
     vi.stubGlobal("fetch", vi.fn(async () => new Response(new ReadableStream({

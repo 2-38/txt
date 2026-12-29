@@ -165,11 +165,16 @@ export async function fetchOrGiveUp(path: string, init: RequestInit = {}): Promi
     const reader = response.body?.getReader();
     if (!reader) return response;
     const chunks: Uint8Array[] = [];
-    for (;;) {
-      wait(SILENCE_MS);
-      const { done, value } = await reader.read();
-      if (done) break;
-      chunks.push(value);
+    try {
+      for (;;) {
+        wait(SILENCE_MS);
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+      }
+    } catch (error) {
+      if (response.ok || init.signal?.aborted) throw error;
+      chunks.length = 0; // refused all the same: what was said about it is the lesser part
     }
     const body = new Uint8Array(chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0));
     let at = 0;
@@ -442,11 +447,12 @@ class ApiClient {
     return this.request<{ ok: boolean }>(this.documentPath(id), { method: "PATCH", json: { hidden } });
   }
 
+  /** `ids`: missing in the answer of a server of the version before. */
   listShareModes(id: string) {
-    return this.request<{ modes: ShareMode[]; ids: string[] }>(`${this.documentPath(id)}/shares`);
+    return this.request<{ modes: ShareMode[]; ids?: string[] }>(`${this.documentPath(id)}/shares`);
   }
 
-  publishShare(id: string, mode: ShareMode, key: { id: string; publicKey: string }, etag?: string) {
+  publishShare(id: string, mode: ShareMode, key: { id: string; publicKey: string; replaces?: string | null }, etag?: string) {
     return this.request<{ ok: boolean }>(`${this.documentPath(id)}/shares/${mode}`, { method: "PUT", json: key, headers: etag ? { "if-match": etag } : undefined });
   }
 

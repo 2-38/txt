@@ -64,7 +64,7 @@ export function sortLeftDrafts(left: LeftText[], sheet: OpenedSheet): SortedDraf
   return sorted;
 }
 
-/** Every line and attachment of `model` is in `copy` as well, in the same order: the sheet has gone on from it. */
+/** Every line, empty ones too, and attachment of `model` is in `copy` as well, in the same order: the sheet has gone on from it. */
 function holdsAllOf(copy: DocumentModel, model: DocumentModel): boolean {
   const there = linesOf(copy);
   let from = 0;
@@ -75,7 +75,10 @@ function holdsAllOf(copy: DocumentModel, model: DocumentModel): boolean {
 }
 
 function linesOf({ blocks }: DocumentModel): string[] {
-  return blocks.flatMap((block) => (block.type === "text" ? block.text.split("\n").filter((line) => line.trim()) : [`\n${block.mediaId}`]));
+  return blocks.flatMap((block) => {
+    if (block.type === "media") return [`\n${block.mediaId}`];
+    return block.text ? block.text.split("\n") : []; // the empty place around an attachment is no line
+  });
 }
 
 function mediaOf({ blocks }: DocumentModel): string[] {

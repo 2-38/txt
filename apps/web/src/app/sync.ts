@@ -161,7 +161,7 @@ export class SyncEngine {
   private stopped = false;
   private readonly sheetId?: string;
   private readonly share?: SheetShare;
-  private readonly draftSceneId?: string;
+  private readonly draftScope?: "shared:";
   private syncing = false;
   private dirty = false;
   private channel: BroadcastChannel | null = null;
@@ -197,7 +197,7 @@ export class SyncEngine {
     documentId: string;
     sheetId?: string;
     share?: SheetShare;
-    draftSceneId?: string;
+    draftScope?: "shared:";
     keyVersion: number;
     vaultKey: Uint8Array;
     /** Base revision/ETag of the document already loaded into the editor. */
@@ -229,7 +229,7 @@ export class SyncEngine {
         else if (state === "auth-expired") report(state, unstoredNotice(detail));
         else if (state !== "local-only" && state !== "offline" && state !== "saving") report(state, detail);
         // It is on its way for the first time: no reason for alarm yet, and none to speak of this device.
-        else if (state !== "offline" && !detail && this.backoffMs === FIRST_BACKOFF_MS && !this.holdsWords()) report("saving");
+        else if (state !== "offline" && !detail && this.isOnItsWay()) report("saving");
         else report("unstored", unstoredNotice(detail));
       },
     };
@@ -238,7 +238,7 @@ export class SyncEngine {
     this.documentId = options.documentId;
     this.sheetId = options.sheetId;
     this.share = options.share;
-    this.draftSceneId = options.draftSceneId;
+    this.draftScope = options.draftScope;
     this.keyVersion = options.keyVersion;
     this.vaultKey = options.vaultKey;
     this.baseEtag = options.baseEtag ?? null;
@@ -254,7 +254,7 @@ export class SyncEngine {
       onRefused: this.tellAgain,
       // Dropped once the server holds the same content: keeping it would make
       // every reload ask "未確定の入力が残っています" for saved text (§10.6).
-      clear: () => clearDraft({ accountId: this.accountId, documentId: this.documentId, sceneId: this.draftSceneId }),
+      clear: () => clearDraft({ accountId: this.accountId, documentId: this.documentId, scope: this.draftScope }),
     });
   }
 
@@ -371,6 +371,11 @@ export class SyncEngine {
     const isDone = state === "idle" || state === "saved";
     if (!isDone || this.holdsWords() || this.rollbackRefused) this.callbacks.onState(state, detail);
   };
+
+  /** Being sent for the first time, or about to be: not while a composition holds it up. */
+  private isOnItsWay(): boolean {
+    return this.backoffMs === FIRST_BACKOFF_MS && !this.holdsWords() && (this.syncing || this.mayBeSent());
+  }
 
   private holdsWords(): boolean {
     return this.heldDocument !== null && !isEmptyDocumentModel(this.onPage());
@@ -506,6 +511,7 @@ export class SyncEngine {
     if (!this.dirty) return;
     if (!this.mayBeSent()) {
       // Still composing: defer; the composition state change will re-trigger.
+      this.tellAgain();
       return;
     }
     // This exact content was refused for a reason a retry cannot cure (too
@@ -720,6 +726,8 @@ export class SyncEngine {
     this.inFlight = { generation, mutationId, encryptedRevision, document, payload };
 
     this.callbacks.onState("saving");
+    // The draft names it as well: another tab may have to know this save for ours (§10.6).
+    if (!this.unconfirmed.has(mutationId)) this.drafts.noteDetail();
     this.unconfirmed.add(mutationId);
     this.unconfirmedSends += 1;
     const sentAgainst = this.baseEtag;
@@ -1416,7 +1424,7 @@ export class SyncEngine {
       vaultKey: this.vaultKey,
       accountId: this.accountId,
       documentId: words?.documentId ?? this.documentId,
-      sceneId: words?.sceneId ?? this.draftSceneId,
+      ...(words ? { sceneId: words.sceneId } : { scope: this.draftScope }),
       plaintextDocument: serializeDocument(words ? this.onPage() : this.callbacks.getDocument()),
       baseEtag: words ? null : this.baseEtag,
       mutationIds: words ? [] : [...this.unconfirmed],

@@ -100,8 +100,18 @@ describe("sortLeftDrafts", () => {
       left("second\nfirst", { baseEtag: '"r1"' }), // in another order
       left("firs", { baseEtag: '"r1"' }), // part of a line is not that line
       left("first\nfirst", { baseEtag: '"r1"' }),
+      left("first\n\nsecond", { baseEtag: '"r1"' }), // an empty line was written there
+      left("first\n \nsecond", { baseEtag: '"r1"' }),
     ];
     expect(sortLeftDrafts(unseen, sheet())).toEqual({ here: null, apart: unseen, spent: [] });
+  });
+
+  it("the empty place around an attachment is no line that anybody wrote", () => {
+    const draft = left("first", { baseEtag: '"r1"', media: MEDIA });
+    draft.model.blocks.push({ id: crypto.randomUUID(), type: "text", text: "" });
+    const document = docOf("first", MEDIA);
+    document.blocks.push({ id: crypto.randomUUID(), type: "text", text: "second" });
+    expect(sortLeftDrafts([draft], sheet({ document })).spent).toEqual([draft]);
   });
 
   it("spec: an earlier stand of a draft that is kept is not asked about once more", () => {

@@ -286,10 +286,16 @@ routes.put("/sheets/:id/recovery", async (c) => {
 
 routes.put("/sheets/:id/shares/:mode", async (c) => {
   const accountId = await activeWriter(c);
-  const { id, publicKey } = await readJson<{ id?: unknown; publicKey?: unknown }>(c.req.raw, 1024);
+  // `replaces`: the link of this kind that the owner knows of, or null. A
+  // request that arrives late must not end one that was made after it was sent.
+  // Pages of earlier versions do not say.
+  const { id, publicKey, replaces } = await readJson<{ id?: unknown; publicKey?: unknown; replaces?: unknown }>(c.req.raw, 1024);
   const mode = c.req.param("mode");
   if ((mode !== "read" && mode !== "edit") || typeof id !== "string" || !UUID_RE.test(id) || id !== id.toLowerCase()) {
     throw unprocessable("invalid share");
+  }
+  if (replaces !== undefined && replaces !== null && (typeof replaces !== "string" || !UUID_RE.test(replaces))) {
+    throw unprocessable("invalid share to replace");
   }
   const key = decodeBase64Url(publicKey, "publicKey", 65);
   try {
@@ -298,6 +304,14 @@ routes.put("/sheets/:id/shares/:mode", async (c) => {
     throw unprocessable("invalid share public key");
   }
   const sheetId = c.req.param("id");
+  // The same request may arrive twice. Its link is there then, and nothing is
+  // done again: also not when the sheet, or what can be put back, has changed.
+  // The id alone does not make it the same one.
+  const isMade = async (): Promise<boolean> => await c.env.DB.prepare(
+    `SELECT 1 FROM sheet_shares s JOIN sheets d ON d.id = s.sheet_id
+      WHERE s.id = ?1 AND s.sheet_id = ?2 AND s.mode = ?3 AND s.public_key = ?4 AND d.account_id = ?5`,
+  ).bind(id, sheetId, mode, key, accountId).first() !== null;
+  if (await isMade()) return c.json({ ok: true });
   const verified = mode === "edit" ? await loadDocumentMeta(c.env, accountId, sheetId) : null;
   if (mode === "edit") {
     const etag = c.req.header("if-match");
@@ -313,8 +327,11 @@ routes.put("/sheets/:id/shares/:mode", async (c) => {
           SELECT 1 FROM sheet_media sm JOIN media m ON m.id = sm.media_id
            WHERE sm.document_id = d.id AND (m.state <> 'ready' OR m.sheet_id IS NOT d.id)
         )))
+        AND NOT EXISTS (SELECT 1 FROM sheet_shares s WHERE s.id = ?1)
+        AND (?8 = 0 OR (SELECT s.id FROM sheet_shares s WHERE s.sheet_id = d.id AND s.mode = ?4) IS ?9)
      ON CONFLICT(sheet_id, mode) DO UPDATE SET id = excluded.id, public_key = excluded.public_key`,
-  ).bind(id, sheetId, accountId, mode, key, verified?.revision ?? null, verified?.sync_epoch ?? null);
+  ).bind(id, sheetId, accountId, mode, key, verified?.revision ?? null, verified?.sync_epoch ?? null,
+    replaces === undefined ? 0 : 1, replaces ?? null);
   if (verified) {
     // Each checkpoint write is gated by the same revision and the newly
     // published key. A concurrent edit invalidates the entire operation.
@@ -342,8 +359,9 @@ routes.put("/sheets/:id/shares/:mode", async (c) => {
          SELECT document_id, media_id FROM sheet_media WHERE document_id = ?1 AND ${guard}`,
       ).bind(...params),
     ]);
-    if (results[0]?.meta.changes !== 1) throw preconditionFailed("sheet changed");
-  } else if ((await publish.run()).meta.changes !== 1) {
+    if (results[0]?.meta.changes !== 1 && !await isMade()) throw preconditionFailed("sheet or its links changed");
+  } else if ((await publish.run()).meta.changes !== 1 && !await isMade()) {
+    if (await loadDocumentMeta(c.env, accountId, sheetId)) throw preconditionFailed("links changed");
     throw notFound("sheet not found");
   }
   return c.json({ ok: true });

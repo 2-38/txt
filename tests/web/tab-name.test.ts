@@ -104,6 +104,22 @@ describe("claimTab", () => {
     expect(names()).toEqual([`txt-tab:${name}`]);
   });
 
+  it("spec: where the browser keeps nothing for a page, the page still has a name, and one only", async () => {
+    vi.stubGlobal("sessionStorage", undefined);
+    vi.resetModules();
+    const tab = await import("../../apps/web/src/app/drafts.ts");
+    const refuse = (): never => { throw new DOMException("blocked", "SecurityError"); };
+    for (const storage of [{ getItem: refuse, setItem: refuse }, { getItem: () => null, setItem: refuse }]) {
+      vi.stubGlobal("sessionStorage", storage);
+      await tab.claimTab();
+      const name = tab.tabId();
+      expect(tab.tabId()).toBe(name);
+      expect(names()).toEqual([`txt-tab:${name}`]);
+      await tab.claimTab(true);
+      expect(tab.tabId()).not.toBe(name);
+    }
+  });
+
   it("spec: a browser without such names, or one that refuses them, holds nothing up", async () => {
     for (const none of [{}, { locks: { request: () => Promise.reject(new DOMException("no", "SecurityError")) } }]) {
       vi.stubGlobal("navigator", none);

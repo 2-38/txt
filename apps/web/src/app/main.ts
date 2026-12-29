@@ -38,7 +38,7 @@ import { AppFileError, inTime } from "./app-files.ts";
 import { hangCloth, liftCloth } from "./cloth.ts";
 import { CryptoBridge } from "./crypto-bridge.ts";
 import { debugHookAllowed } from "./debug-hook.ts";
-import { claimTab, clearAccountDrafts, clearDraft, loadDraft, loadLeftDrafts, releaseTab, saveDraft, tabId } from "./drafts.ts";
+import { claimTab, clearAccountDrafts, clearDraft, loadDraft, loadLeftDrafts, releaseTab, saveDraft } from "./drafts.ts";
 import type { Draft, LeftDraft } from "./drafts.ts";
 import { sortLeftDrafts } from "./left-drafts.ts";
 import type { LeftText, SortedDrafts } from "./left-drafts.ts";
@@ -63,7 +63,7 @@ import { shareApp } from "./share.ts";
 import { VideoStills } from "./video-still.ts";
 import type { VideoStill } from "./video-still.ts";
 import { SerialQueue } from "./serial-queue.ts";
-import { LinkInDoubt, sendLink, ShareLinks } from "./share-links.ts";
+import { linkBefore, LinkInDoubt, sendLink, ShareLinks } from "./share-links.ts";
 import { SheetNames } from "./sheet-names.ts";
 import type { SheetReader } from "./sheet-names.ts";
 import { SheetVisibility } from "./sheet-visibility.ts";
@@ -1299,6 +1299,7 @@ async function startSession(
     // cannot be loaded, the failure is handled below with nothing unlocked.
     const editorModule = state.editor ? null : await inTime(loadEditorModule());
 
+    if (generation !== state.sessionGeneration) { bridge.lock(); return; }
     // Local draft recovery (§9.6, §10.6): a draft is only meaningful when it
     // holds input the server does not have yet. Committed snapshots are dropped
     // once saved, so anything left here is either unsynced or provisional.
@@ -1363,7 +1364,6 @@ async function startSession(
   // the freshly decrypted model *before* the editor builds its node views.
   state.document = document;
 
-  const draftSceneId = guest?.mode === "edit" ? `shared:${tabId()}` : undefined;
   const sync = new SyncEngine({
     bridge,
     callbacks: {
@@ -1431,7 +1431,7 @@ async function startSession(
     keyVersion: first.data.keyVersion,
     sheetId,
     share: guest?.share,
-    draftSceneId,
+    draftScope: guest?.mode === "edit" ? "shared:" : undefined,
     vaultKey: vault.vaultKey,
     // The engine must start from the loaded revision; otherwise the first save
     // races against an unknown base and 412s (spec §10.2).
@@ -1621,14 +1621,16 @@ async function readDrafts(
   { data: { accountId, documentId, mutationId }, etag, document, isShared }: LoadedDocument & { document: DocumentModel; isShared: boolean },
 ): Promise<FoundDrafts | null> {
   const place = { vaultKey: vault.vaultKey, keyVersion: vault.keyVersion, accountId, documentId };
+  const { sessionGeneration: generation } = state;
   try {
-    const own = await loadDraft({ ...place, sceneId: isShared ? `shared:${tabId()}` : undefined });
+    const own = await loadDraft({ ...place, scope: isShared ? "shared:" : undefined });
     const left = await loadLeftDrafts({ ...place, scope: isShared ? "shared:" : "" });
     const sorted = sortLeftDrafts(left.flatMap(readText), { document, etag, mutationId, hasOwnDraft: own !== null, isShared });
     for (const { sceneId, draftId } of sorted.spent) void clearDraft({ accountId, documentId, sceneId, draftId }).catch(() => undefined);
     return { own, ...sorted };
   } catch {
-    await claimTab(true);
+    // Locked meanwhile: this page has no text, and holds no name (§10.6).
+    if (generation === state.sessionGeneration) await claimTab(true);
     return null;
   }
 }
@@ -3060,14 +3062,11 @@ async function moveWords(vault: UnlockedVault, from: string, here: () => boolean
 }
 
 async function hasDraft(vault: UnlockedVault, documentId: string): Promise<boolean> {
-  // A key of its own: a lock in the meantime wipes the other one, and a draft that does not open is deleted.
-  const vaultKey = vault.vaultKey.slice();
+  const { vaultKey, accountId, keyVersion } = vault;
   try {
-    return await loadDraft({ vaultKey, accountId: vault.accountId, documentId, keyVersion: vault.keyVersion }) !== null;
+    return await loadDraft({ vaultKey, accountId, documentId, keyVersion }) !== null;
   } catch {
     return true; // nobody can tell: then rather a new sheet
-  } finally {
-    vaultKey.fill(0);
   }
 }
 
@@ -3117,6 +3116,7 @@ async function findWaitingWords(vault: UnlockedVault, apart: LeftText[]): Promis
   if (!mainDocumentId) return;
   const { accountId, vaultKey } = vault;
   const note = state.pendingImport ?? await noteInAddress();
+  if (generation !== state.sessionGeneration) return; // locked: the note stays where it is
   const kept = note && await keepNote(vault, mainDocumentId, note);
   const left = await loadLeftDrafts({ vaultKey, accountId, documentId: mainDocumentId, scope: NO_SHEET }).catch(() => []);
   if (generation !== state.sessionGeneration) return;
@@ -4020,8 +4020,9 @@ async function publishLink(sheetId: string, mode: ShareMode, awaited: () => bool
     etag = current.etag;
     if (!etag) throw new Error("missing sheet validator");
   }
+  const replaces = await linkBefore(mode, list);
   if (!wanted()) return null;
-  return made(await sendLink(link, () => api.publishShare(sheetId, mode, { id: link.id, publicKey: link.publicKey }, etag), list));
+  return made(await sendLink(link, () => api.publishShare(sheetId, mode, { id: link.id, publicKey: link.publicKey, replaces }, etag), list));
 }
 
 declare global {

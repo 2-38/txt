@@ -65,6 +65,19 @@ it("spec: nobody waits for ever for a worker whose file does not come", async ()
   expect(ends).toEqual([NOT_THERE, NOT_THERE]);
 });
 
+it("spec: a worker that was only late is asked again", async () => {
+  vi.useFakeTimers();
+  const bridge = new CryptoBridge("/assets/crypto-worker.abc.js");
+  const late = bridge.unlock(KEY).catch((error: Error) => error.message);
+  await vi.advanceTimersByTimeAsync(10_500);
+  expect(await late).toBe(NOT_THERE);
+  listeners.message!({ data: { type: "unlocked" } });
+  const again = bridge.unlock(KEY);
+  listeners.message!({ data: { type: "unlocked" } });
+  await again;
+  expect(sent).toHaveLength(2);
+});
+
 it("an answer in time leaves nothing behind that could end the worker later", async () => {
   vi.useFakeTimers();
   const bridge = new CryptoBridge("/assets/crypto-worker.abc.js");

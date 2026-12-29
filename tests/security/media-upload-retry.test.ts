@@ -350,3 +350,56 @@ describe("spec: 大容量転送の一時的なパート失敗", () => {
     expect(await rejected).toMatchObject({ name: "AbortError" });
   });
 });
+
+describe("spec: an upload whose start is not answered", () => {
+  it("is asked for again under the same id, so that the room it holds is used and not lost", async () => {
+    vi.useFakeTimers();
+    const asked: string[] = [];
+    const cancelled: string[] = [];
+    vi.stubGlobal("fetch", vi.fn((url: string, init?: RequestInit) => {
+      if (url.endsWith("/parts/1")) return Promise.resolve(json({}));
+      if (url.endsWith("/complete")) return Promise.resolve(json({ mediaId, state: "ready" }));
+      if (init?.method === "DELETE") { cancelled.push(url); return Promise.resolve(json({ ok: true })); }
+      asked.push((JSON.parse(init!.body as string) as { clientUploadId: string }).clientUploadId);
+      if (asked.length > 1) return Promise.resolve(json({ mediaId, partCount: 1, partBytes: 8_388_736, cipherBytes: 48, replayed: true }));
+      return new Promise((_, reject) => init!.signal!.addEventListener("abort", () => reject(init!.signal!.reason)));
+    }));
+    const { promise } = upload();
+    const ended = promise.then(({ mediaId: id }) => id, (error: Error) => error.message);
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(await ended).toBe(mediaId);
+    expect(asked).toHaveLength(2);
+    expect(asked[1]).toBe(asked[0]);
+    expect(cancelled).toEqual([]);
+  });
+
+  it("is still found, and given back, when it was stopped meanwhile", async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const { fetch } = installFetch([]);
+    const answer = fetch.getMockImplementation()!;
+    let starts = 0;
+    fetch.mockImplementation(async (url, init) => {
+      if (url.endsWith("/uploads") && (starts += 1) === 1) { controller.abort(); throw new TypeError("network"); }
+      return answer(url, init);
+    });
+    const ended = upload(controller.signal).promise.catch((error: Error) => error.name);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await ended).toBe("AbortError");
+    expect(fetch.mock.calls.filter(([, init]) => init?.method === "DELETE")).toHaveLength(1);
+  });
+
+  it("ends when nobody answers, and at once when it is refused", async () => {
+    vi.useFakeTimers();
+    for (const [answer, starts] of [
+      [() => Promise.reject(new TypeError("network")), 3], [() => Promise.resolve(json({ error: { code: "FULL" } }, 413)), 1],
+    ] as const) {
+      const fetch = vi.fn(answer);
+      vi.stubGlobal("fetch", fetch);
+      const ended = upload().promise.catch(() => "failed");
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(await ended).toBe("failed");
+      expect(fetch).toHaveBeenCalledTimes(starts);
+    }
+  });
+});

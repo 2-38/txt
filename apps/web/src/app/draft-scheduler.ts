@@ -63,11 +63,22 @@ export class DraftScheduler {
     this.cancelled = false;
     this.dirty = true;
     this.onDurable?.(false);
+    this.schedule();
+  }
+
+  private schedule(): void {
     if (this.timer !== null) return;
     this.timer = setTimeout(() => {
       this.timer = null;
       void this.flush();
     }, this.delayMs);
+  }
+
+  /** The text is as it was, but something that is kept with it has changed. */
+  noteDetail(): void {
+    this.cancelled = false;
+    this.dirty = true;
+    this.schedule();
   }
 
   /**

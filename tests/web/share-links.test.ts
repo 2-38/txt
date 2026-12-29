@@ -7,7 +7,7 @@ import { inspect } from "node:util";
 import { describe, expect, it } from "vitest";
 
 import { ApiRequestError } from "../../apps/web/src/app/api.ts";
-import { LinkInDoubt, sendLink, ShareLinks } from "../../apps/web/src/app/share-links.ts";
+import { linkBefore, LinkInDoubt, sendLink, ShareLinks } from "../../apps/web/src/app/share-links.ts";
 
 const SHEET = "sheet-a";
 const settle = () => new Promise<void>((resolve) => { setTimeout(resolve); });
@@ -115,9 +115,51 @@ describe("a link whose answer was lost", () => {
     expect(sent).toBe(1); // an answer needs no second look
   });
 
+  it("spec: names the link it takes the place of, so that one sent long ago cannot end a newer one", async () => {
+    let current: string | null = "first";
+    const send = (id: string) => async (replaces: string | null | undefined) => {
+      if (current !== replaces) throw new ApiRequestError(412, "PRECONDITION_FAILED", "links changed");
+      current = id;
+    };
+    const list = async () => ({ modes: ["edit", ...(current ? ["read"] : [])], ids: ["other", ...(current ? [current] : [])] });
+    let arrive!: () => Promise<void>;
+    const late = await sendLink({ id: "late" }, async () => {
+      const replaces = await linkBefore("read", list);
+      arrive = () => send("late")(replaces);
+      return lost();
+    }, list, 0).catch((error: unknown) => error);
+    expect(late).toBeInstanceOf(LinkInDoubt);
+    await send("shown")(await linkBefore("read", list));
+    await expect(arrive()).rejects.toMatchObject({ status: 412 });
+    expect(current).toBe("shown");
+    current = null;
+    expect(await linkBefore("read", list)).toBeNull();
+  });
+
+  it("spec: is shown when the server refuses it because it is there already", async () => {
+    const refused = new ApiRequestError(412, "PRECONDITION_FAILED", "links changed");
+    const refuse = async (): Promise<never> => { throw refused; };
+    expect(await sendLink(LINK, refuse, there("other", "new"), 0)).toBe(LINK);
+    await expect(sendLink(LINK, refuse, there("other"), 0)).rejects.toBe(refused);
+    // Nobody can be asked: neither made nor refused, and it can be asked for again.
+    expect(await sendLink(LINK, refuse, lost, 0).catch((error: unknown) => error)).toMatchObject({ name: "LinkInDoubt", link: LINK });
+    const other = new ApiRequestError(422, "UNPROCESSABLE", "invalid share");
+    await expect(sendLink(LINK, async () => { throw other; }, there("new"), 0)).rejects.toBe(other);
+  });
+
+  it("spec: a server of the version before does not say which links there are, and is told nothing about them", async () => {
+    const earlier = async (): Promise<{ modes: string[]; ids?: string[] }> => ({ modes: ["read"] });
+    expect(await linkBefore("read", earlier)).toBeUndefined();
+    expect(await linkBefore("edit", earlier)).toBeUndefined();
+    expect(await linkBefore("edit", async () => ({ modes: ["read"], ids: ["one"] }))).toBeNull();
+    const refused = new ApiRequestError(412, "PRECONDITION_FAILED", "sheet changed");
+    await expect(sendLink(LINK, async () => { throw refused; }, earlier, 0)).rejects.toBe(refused);
+    expect(await sendLink(LINK, lost, earlier, 0).catch((error: unknown) => error)).toMatchObject({ name: "LinkInDoubt", link: LINK });
+  });
+
   it("a refusal of the server is an answer, a breakdown of it is none", async () => {
     const refused = new ApiRequestError(412, "PRECONDITION_FAILED", "sheet changed");
-    await expect(sendLink(LINK, async () => { throw refused; }, there("new"), 0)).rejects.toBe(refused);
+    await expect(sendLink(LINK, async () => { throw refused; }, there("other"), 0)).rejects.toBe(refused);
     const broken = async (): Promise<never> => { throw new ApiRequestError(502, "HTTP_ERROR", "bad gateway"); };
     expect(await sendLink(LINK, broken, there("new"), 0)).toBe(LINK);
   });

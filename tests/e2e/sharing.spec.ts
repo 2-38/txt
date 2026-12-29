@@ -216,10 +216,10 @@ test("spec: a new link that nobody can ask about stays in doubt, and is the same
   await openShare(page);
   await page.route(SHARES, async (route) => {
     made.push((route.request().postDataJSON() as { id: string }).id);
+    await page.route("**/api/v1/sheets/*/shares", fail);
     await route.fetch();
     await fail(route);
   });
-  await page.route("**/api/v1/sheets/*/shares", fail);
   await row(page, "共同編集用リンクを作成").click();
   const said = tray(page).locator(".tray-failed");
   await expect(said).toHaveText("リンクができたか、まだ確認できません。通信を確認してください。");
@@ -505,4 +505,34 @@ test("spec: a note from an import link that was put off waits as the first row o
   expect(await openSheetId(page)).not.toBe(before);
   await openMore(page);
   await expect(row(page, "追加シートとして取り込む")).toHaveCount(0);
+});
+
+for (const mode of ["閲覧用", "共同編集用"] as const) {
+  test(`spec: a link the server has already is shown, though the request for it is refused (${mode})`, async ({ page, browser }) => {
+    await sharedSheet(page, "旅のしおり");
+    await page.route(SHARES, async (route) => {
+      await route.fetch(); // it arrives; what comes back is the answer to a second one
+      await route.fulfill({ status: 412, json: { error: { code: "PRECONDITION_FAILED", message: "links changed" } } });
+    });
+    const url = await makeLink(page, mode);
+    await asGuest(browser, url, async (guest) => { await expect(editor(guest)).toHaveText("旅のしおり"); });
+  });
+}
+
+test("spec: links are made and replaced while the server is still of the version before", async ({ page, browser }) => {
+  await sharedSheet(page, "旅のしおり");
+  const sent: object[] = [];
+  page.on("request", (request) => { if (request.method() === "PUT" && request.url().includes("/shares/")) sent.push(request.postDataJSON() as object); });
+  await page.route("**/api/v1/sheets/*/shares", async (route) => {
+    const { modes } = await (await route.fetch()).json() as { modes: string[] };
+    await route.fulfill({ json: { modes } });
+  });
+  for (const mode of ["閲覧用", "共同編集用"] as const) {
+    const old = await makeLink(page, mode);
+    const url = await makeLink(page, mode);
+    await asGuest(browser, url, async (guest) => { await expect(editor(guest)).toHaveText("旅のしおり"); });
+    await asGuest(browser, old, async (guest) => { await expect(guest.getByText("共有シートを開けませんでした。")).toBeVisible(); });
+  }
+  expect(sent).toHaveLength(4);
+  for (const request of sent) expect(Object.keys(request).sort()).toEqual(["id", "publicKey"]);
 });
