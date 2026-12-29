@@ -1,5 +1,6 @@
 import { sharedPath, signedShareHeaders } from "../../../../packages/protocol/src/sheet-share.ts";
 import type { ShareMode, SheetShare } from "../../../../packages/protocol/src/sheet-share.ts";
+import type { LinkBefore, LinkList } from "./share-links.ts";
 /**
  * API client (spec §12.2).
  *
@@ -450,10 +451,10 @@ class ApiClient {
 
   /** `ids`: missing in the answer of a server of the version before. */
   listShareModes(id: string) {
-    return this.request<{ modes: ShareMode[]; ids?: string[] }>(`${this.documentPath(id)}/shares`);
+    return this.request<LinkList & { modes: ShareMode[] }>(`${this.documentPath(id)}/shares`);
   }
 
-  publishShare(id: string, mode: ShareMode, key: { id: string; publicKey: string; replaces?: string | null }, etag?: string) {
+  publishShare(id: string, mode: ShareMode, key: { id: string; publicKey: string } & LinkBefore, etag?: string) {
     return this.request<{ ok: boolean }>(`${this.documentPath(id)}/shares/${mode}`, { method: "PUT", json: key, headers: etag ? { "if-match": etag } : undefined });
   }
 

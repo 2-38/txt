@@ -796,12 +796,12 @@ describe("additional sheets and existing archive isolation", () => {
     const headers = { ...webHeaders, cookie: owner.cookie };
     expect((await SELF.fetch(url, { method: "POST", headers, body: JSON.stringify(documentBody()) })).status).toBe(201);
     const list = async (cookie: string) => SELF.fetch(`${url}/shares`, { headers: { cookie } });
-    expect(await (await list(owner.cookie)).json()).toEqual({ modes: [], ids: [] });
+    expect(await (await list(owner.cookie)).json()).toEqual({ modes: [], ids: [], ended: { read: 0, edit: 0 } });
     const links = [await prepareShareURL(BASE, new Uint8Array(32)), await prepareShareURL(BASE, new Uint8Array(32))];
     for (const { id, publicKey } of links) {
       expect((await SELF.fetch(`${url}/shares/read`, { method: "PUT", headers, body: JSON.stringify({ id, publicKey }) })).status).toBe(200);
       // The one before it is gone.
-      expect(await (await list(owner.cookie)).json()).toEqual({ modes: ["read"], ids: [id] });
+      expect(await (await list(owner.cookie)).json()).toEqual({ modes: ["read"], ids: [id], ended: { read: 0, edit: 0 } });
     }
     expect((await list(stranger.cookie)).status).toBe(404);
   });
@@ -823,31 +823,31 @@ describe("additional sheets and existing archive isolation", () => {
       return { id, publicKey };
     };
     const sentWith = await etagOf(url!);
-    const request = { ...await fresh(), replaces: null };
+    const request = { ...await fresh(), replaces: null, ended: 0 };
     expect(await Promise.all([put(request, { etag: sentWith }), put(request, { etag: sentWith })])).toEqual([200, 200]);
     // Also when the sheet has gone on since; what can be put back stays what it was.
     expect((await SELF.fetch(url!, {
       method: "PUT", headers: { ...headers, "if-match": sentWith }, body: JSON.stringify(documentBody(1)),
     })).status).toBe(200);
     expect(await put(request, { etag: sentWith })).toBe(200);
-    expect(await links()).toEqual({ modes: [mode], ids: [request.id] });
+    expect(await links()).toEqual({ modes: [mode], ids: [request.id], ended: { read: 0, edit: 0 } });
     const recovery = await SELF.fetch(`${url}/recovery`, { headers });
     expect(recovery.status).toBe(mode === "edit" ? 200 : 404);
     if (mode === "edit") expect(await recovery.json()).toMatchObject({ document: { revision: 0 } });
 
     // The id alone does not make it the same request.
     const { publicKey } = await fresh();
-    for (const replaces of [null, request.id, undefined]) expect(await put({ id: request.id, publicKey, replaces })).toBe(412);
+    for (const replaces of [null, request.id, undefined]) expect(await put({ id: request.id, publicKey, replaces, ended: 0 })).toBe(412);
     expect(await put(request, { as: mode === "edit" ? "read" : "edit" })).toBe(412);
     expect(await put(request, { sheet: elsewhere! })).toBe(412);
-    expect(await links()).toEqual({ modes: [mode], ids: [request.id] });
-    expect(await links(elsewhere!)).toEqual({ modes: [], ids: [] });
+    expect(await links()).toEqual({ modes: [mode], ids: [request.id], ended: { read: 0, edit: 0 } });
+    expect(await links(elsewhere!)).toEqual({ modes: [], ids: [], ended: { read: 0, edit: 0 } });
 
     // Another link has taken its place: that one stays.
     const next = { ...await fresh(), replaces: request.id };
     expect(await put(next)).toBe(200);
     expect(await put(request)).toBe(412);
-    expect(await links()).toEqual({ modes: [mode], ids: [next.id] });
+    expect(await links()).toEqual({ modes: [mode], ids: [next.id], ended: { read: 0, edit: 0 } });
   });
 
   it.each(["read", "edit"])("spec: a link on its way does not end one that was made after it was sent (%s)", async (mode) => {
@@ -859,7 +859,7 @@ describe("additional sheets and existing archive isolation", () => {
     const make = async (replaces: unknown): Promise<{ id: string; status: number }> => {
       const { id, publicKey } = await prepareShareURL(BASE, new Uint8Array(32));
       const { status } = await SELF.fetch(`${url}/shares/${mode}`, {
-        method: "PUT", headers: { ...headers, "if-match": etag }, body: JSON.stringify({ id, publicKey, replaces }),
+        method: "PUT", headers: { ...headers, "if-match": etag }, body: JSON.stringify({ id, publicKey, replaces, ...(replaces === null ? { ended: 0 } : {}) }),
       });
       return { id, status };
     };
@@ -879,6 +879,100 @@ describe("additional sheets and existing archive isolation", () => {
     // Pages from before this rule say nothing about it.
     expect((await make(undefined)).status).toBe(200);
     expect((await make(undefined)).status).toBe(200);
+  });
+
+  it.each(["read", "edit"] as const)("spec: a link that arrives late does not undo that links were turned off since, or the sheet put back (%s)", async (mode) => {
+    const owner = await seedActiveAccount();
+    const headers = { ...webHeaders, cookie: owner.cookie };
+    const [url, elsewhere] = [`${BASE}/api/v1/sheets/${crypto.randomUUID()}`, `${BASE}/api/v1/sheets/${crypto.randomUUID()}`];
+    for (const sheet of [url!, elsewhere!]) {
+      expect((await SELF.fetch(sheet, { method: "POST", headers, body: JSON.stringify(documentBody()) })).status).toBe(201);
+    }
+    const etagOf = async () => (await SELF.fetch(url!, { headers })).headers.get("etag")!;
+    const links = async (sheet = url!) => (await (await SELF.fetch(`${sheet}/shares`, { headers })).json()) as { ids: string[]; ended: Record<"read" | "edit", number> };
+    const other = mode === "read" ? "edit" : "read";
+    const fresh = async (state: object) => {
+      const { id, publicKey } = await prepareShareURL(BASE, new Uint8Array(32));
+      return { id, publicKey, ...state };
+    };
+    const put = async (link: object, as: string = mode, etag = "") => (await SELF.fetch(`${url}/shares/${as}`, {
+      method: "PUT", headers: { ...headers, "if-match": etag || await etagOf() }, body: JSON.stringify(link),
+    })).status;
+    const off = async (query = "") => (await SELF.fetch(`${url}/shares/${mode}${query}`, { method: "DELETE", headers })).status;
+
+    // Sent when there was none. Another one is made and turned off before it arrives.
+    const late = await fresh({ replaces: null, ended: 0 });
+    const next = await fresh({ replaces: null, ended: 0 });
+    expect(await put(next)).toBe(200);
+    expect(await off(`?link=${next.id}`)).toBe(200);
+    expect(await links()).toMatchObject({ ids: [], ended: { [mode]: 1, [other]: 0 } });
+    expect(await put(late)).toBe(412);
+    expect(await put(next)).toBe(412); // the one that was turned off, once more
+    expect((await links()).ids).toEqual([]);
+    // What is asked for now is made. Turning off what is off already ends nothing.
+    expect(await off()).toBe(200);
+    const now = await fresh({ replaces: null, ended: 1 });
+    expect(await put(now)).toBe(200);
+    // Replacing is not ending: the id of the one before says enough.
+    const replaced = await fresh({ replaces: now.id });
+    expect(await put(replaced)).toBe(200);
+    expect(await links()).toMatchObject({ ids: [replaced.id], ended: { [mode]: 1, [other]: 0 } });
+
+    // Pages from before this rule turn it off without a name: that counts as well.
+    expect(await off()).toBe(200);
+    expect(await links()).toMatchObject({ ids: [], ended: { [mode]: 2, [other]: 0 } });
+    expect(await put(await fresh({ replaces: null, ended: 1 }))).toBe(412);
+
+    // The other kind is not concerned by any of this.
+    expect(await put(await fresh({ replaces: null, ended: 0 }), other)).toBe(200);
+    expect((await SELF.fetch(`${url}/shares/${other}`, { method: "DELETE", headers })).status).toBe(200);
+    expect(await links()).toMatchObject({ ids: [], ended: { [mode]: 2, [other]: 1 } });
+    expect(await put(await fresh({ replaces: null, ended: 2 }))).toBe(200);
+    expect(await put(await fresh({ replaces: null, ended: 1 }), other)).toBe(200);
+
+    // Putting the sheet back ends the links of both kinds.
+    const before = await links();
+    const { document } = await (await SELF.fetch(`${url}/recovery`, { headers })).json() as { document: { mutationId: string } };
+    expect((await SELF.fetch(`${url}/recovery`, {
+      method: "PUT", headers: { ...headers, "if-match": await etagOf(), "x-txt-recovery-mutation": document.mutationId }, body: JSON.stringify(documentBody(1)),
+    })).status).toBe(200);
+    const after = await links();
+    expect(after.ids).toEqual([]);
+    expect(after.ended).toEqual({ read: before.ended.read + 1, edit: before.ended.edit + 1 });
+    for (const kind of ["read", "edit"] as const) expect(await put(await fresh({ replaces: null, ended: before.ended[kind] }), kind)).toBe(412);
+    expect((await links()).ids).toEqual([]);
+
+    // It has to be said, and concerns this sheet only.
+    for (const ended of [undefined, null, "1", 1.5, -1]) expect(await put(await fresh({ replaces: null, ended }))).toBe(422);
+    expect(await links(elsewhere!)).toMatchObject({ ids: [], ended: { read: 0, edit: 0 } });
+  });
+
+  it("spec: links and what can be put back stay as they were when their ends begin to be counted", async () => {
+    const owner = await seedActiveAccount();
+    const id = crypto.randomUUID();
+    const url = `${BASE}/api/v1/sheets/${id}`;
+    const headers = { ...webHeaders, cookie: owner.cookie };
+    expect((await SELF.fetch(url, { method: "POST", headers, body: JSON.stringify(documentBody()) })).status).toBe(201);
+    const etag = (await SELF.fetch(url, { headers })).headers.get("etag")!;
+    for (const mode of ["read", "edit"]) {
+      const { id: link, publicKey } = await prepareShareURL(BASE, new Uint8Array(32));
+      expect((await SELF.fetch(`${url}/shares/${mode}`, {
+        method: "PUT", headers: { ...headers, "if-match": etag }, body: JSON.stringify({ id: link, publicKey }),
+      })).status).toBe(200);
+    }
+    const all = async () => Promise.all([["sheets", "id"], ["sheet_shares", "sheet_id"], ["sheet_recovery", "id"]].map(async ([table, key]) =>
+      (await TEST_ENV.DB.prepare(`SELECT * FROM ${table} WHERE ${key} = ?1 ORDER BY id`).bind(id).all()).results));
+    // As it was before, and back again: the way out, and the way in with rows there.
+    const migration = (env as unknown as { TEST_MIGRATIONS: { name: string; queries: string[] }[] }).TEST_MIGRATIONS.find(({ name }) => name === "0008_share_ends.sql")!;
+    const before = await all();
+    expect(before.map((rows) => rows.length)).toEqual([1, 2, 1]);
+    await TEST_ENV.DB.batch(["DROP TRIGGER count_share_ends", "ALTER TABLE sheets DROP COLUMN read_shares_ended", "ALTER TABLE sheets DROP COLUMN edit_shares_ended"].map((sql) => TEST_ENV.DB.prepare(sql)));
+    expect(Object.keys((await all())[0]![0]!)).not.toContain("read_shares_ended");
+    await TEST_ENV.DB.batch(migration.queries.map((sql) => TEST_ENV.DB.prepare(sql)));
+    expect(await all()).toEqual(before);
+    // An account goes with its sheets and links.
+    await TEST_ENV.DB.prepare("DELETE FROM sheets WHERE id = ?1").bind(id).run();
+    expect((await TEST_ENV.DB.prepare("SELECT id FROM sheet_shares WHERE sheet_id = ?1").bind(id).all()).results).toEqual([]);
   });
 
   it.each(["read", "edit"])("spec: turning a link off that arrives late does not end a newer one (%s)", async (mode) => {

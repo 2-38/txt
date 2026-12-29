@@ -4029,9 +4029,9 @@ async function publishLink(sheetId: string, mode: ShareMode, awaited: () => bool
     etag = current.etag;
     if (!etag) throw new Error("missing sheet validator");
   }
-  const replaces = await linkBefore(mode, list);
+  const before = await linkBefore(mode, list);
   if (!wanted()) return null;
-  return made(await sendLink(link, () => api.publishShare(sheetId, mode, { id: link.id, publicKey: link.publicKey, replaces }, etag), list));
+  return made(await sendLink(link, () => api.publishShare(sheetId, mode, { id: link.id, publicKey: link.publicKey, ...before }, etag), list));
 }
 
 declare global {

@@ -11,8 +11,10 @@ import { ApiRequestError } from "./api.ts";
 import { t } from "./i18n.ts";
 import { SerialQueue } from "./serial-queue.ts";
 
-/** The kinds of link there are, and which ones: a server of the version before does not say the latter. */
-interface LinkList { modes: string[]; ids?: string[] }
+/** The kinds of link there are, which ones, and how many of each kind have been ended: a server of the version before says the kinds only. */
+export interface LinkList { modes: string[]; ids?: string[]; ended?: Record<ShareMode, number> }
+/** What a request for a new link takes for granted. Nothing: the server is not told. */
+export interface LinkBefore { replaces?: string | null; ended?: number }
 
 const kind = (sheetId: string, mode: ShareMode): string => `${sheetId}:${mode}`;
 
@@ -77,14 +79,17 @@ export class LinkInDoubt<Link> extends Error {
 }
 
 /**
- * The link that a new one takes the place of; null: there is none. The server
- * is told, and refuses when it is another one by then: a request that was given
- * up may still arrive, and must not end a link that has been shown since.
- * undefined: a server of the version before does not say, and is not told.
+ * The link that a new one takes the place of; null: there is none, after so
+ * many that were ended. The server is told, and refuses when that has changed
+ * by then: a request that was given up may still arrive, and must neither end a
+ * link that has been shown since nor undo that one was turned off.
+ * Nothing: a server of the version before does not say, and is not told.
  */
-export async function linkBefore(mode: ShareMode, list: () => Promise<LinkList>): Promise<string | null | undefined> {
-  const { modes, ids } = await list();
-  return ids && (ids[modes.indexOf(mode)] ?? null);
+export async function linkBefore(mode: ShareMode, list: () => Promise<LinkList>): Promise<LinkBefore> {
+  const { modes, ids, ended } = await list();
+  if (!ids) return {};
+  const replaces = ids[modes.indexOf(mode)] ?? null;
+  return replaces === null ? { replaces, ended: ended?.[mode] } : { replaces };
 }
 
 /** Until then a request whose answer was lost has arrived, or never will. */
@@ -100,7 +105,7 @@ const ARRIVES_MS = 1_000;
 export async function endLink(
   mode: ShareMode, list: () => Promise<LinkList>, send: (id?: string) => Promise<unknown>, wait = ARRIVES_MS,
 ): Promise<void> {
-  const id = await linkBefore(mode, list);
+  const { replaces: id } = await linkBefore(mode, list);
   if (id === null) return;
   // Not everything is off, but the link that was named is dead, or may be soon.
   const inDoubt = (): LinkInDoubt<null> => new LinkInDoubt(t("リンクを無効にできませんでした。通信を確認してください。"), null);

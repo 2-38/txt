@@ -138,6 +138,39 @@ test("spec: turning a link off that nobody waits for any more does not end a lin
   await asGuest(browser, second, async (guest) => { await expect(editor(guest)).toHaveText("旅のしおり"); });
 });
 
+for (const mode of ["閲覧用", "共同編集用"] as const) {
+  test(`spec: a link that arrives after links were turned off does not bring sharing back (${mode})`, async ({ page }) => {
+    await sharedSheet(page, "旅のしおり");
+    let late: { url: string; body: string; etag: string } | undefined;
+    await page.route(SHARES, (route) => {
+      const request = route.request();
+      if (request.method() !== "PUT") return route.fallback();
+      late = { url: request.url(), body: request.postData()!, etag: request.headers()["if-match"] ?? "" };
+      return route.abort();
+    });
+    await openShare(page);
+    await row(page, `${mode}リンクを作成`).click();
+    await expect(tray(page).locator(".tray-failed")).toHaveText("リンクを作れませんでした。もう一度お試しください。");
+    await page.unroute(SHARES);
+    await page.waitForTimeout(450); // the same spot takes no second tap (§4.2)
+    await tray(page).getByRole("button", { name: "再試行" }).click();
+    await expect(field(page)).toHaveValue(/#share-v1=/);
+    await closeTray(page);
+    await openShare(page);
+    await row(page, `${mode}リンクを無効にする`).click();
+    await expect(page.locator("#toast")).toHaveText("リンクを無効にしました。");
+    const arrived = await page.evaluate(async ({ url, body, etag }) => (await fetch(url, {
+      method: "PUT", body, headers: { "x-txt-request": "1", "content-type": "application/json", ...(etag ? { "if-match": etag } : {}) },
+    })).status, late!);
+    expect(arrived).toBe(412);
+    await openShare(page);
+    await expect(row(page, `${mode}リンクを無効にする`)).toHaveCount(0);
+    // What is asked for now is made.
+    await closeTray(page);
+    expect(await makeLink(page, mode)).toContain("#share-v1=");
+  });
+}
+
 test("spec: a switch that failed, and a browser that stayed logged in, are reported after the list is closed", async ({ page, browser }) => {
   await sharedSheet(page, "読みたい本");
   const change = await hold(page, "**/api/v1/sheets/*", "PATCH");
