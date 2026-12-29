@@ -255,11 +255,15 @@ describe("what a list needs of a sheet (spec §21)", () => {
   });
 
   it("is its first line with text and whether anything is in it", () => {
-    expect(describeDocument(sheet("\n  読みたい本  \n・海辺の図鑑"))).toEqual({ preview: "読みたい本", hasMedia: false, blank: false });
-    expect(describeDocument(createEmptyDocument())).toEqual({ preview: "", hasMedia: false, blank: true });
+    expect(describeDocument(sheet("\n  読みたい本  \n・海辺の図鑑"))).toEqual({ preview: "読みたい本", more: "・海辺の図鑑", hasMedia: false, blank: false });
+    expect(describeDocument(createEmptyDocument())).toEqual({ preview: "", more: "", hasMedia: false, blank: true });
     // A line of signs that nobody can see is no name; the next line is.
     expect(describeDocument(sheet("\u200b\u200e\n\u00ad\n読みたい本")).preview).toBe("読みたい本");
-    expect(describeDocument(sheet("\u200b\u2060"))).toEqual({ preview: "", hasMedia: false, blank: false });
+    expect(describeDocument(sheet("買い物\n\n \u200b\n りんご \n牛乳")).more).toBe("りんご 牛乳");
+    const long = "あ".repeat(MAX_ARCHIVE_PREVIEW_CHARS);
+    expect(describeDocument(sheet(`${long}い\nう`))).toMatchObject({ preview: long, more: "い う" });
+    expect(describeDocument(sheet(`x\n${long}い\nう`)).more).toBe(long);
+    expect(describeDocument(sheet("\u200b\u2060"))).toEqual({ preview: "", more: "", hasMedia: false, blank: false });
   });
 
   it("spec: the cut keeps something to see, however many invisible signs stand before it", () => {

@@ -362,6 +362,12 @@ async function readLeftDrafts(options: Parameters<typeof loadLeftDrafts>[0]): Pr
   return drafts;
 }
 
+/** The documents that tabs have left something for on this device; what is no tab's own is kept elsewhere. */
+export async function draftedDocuments(accountId: string): Promise<string[]> {
+  const keys = await tx("readonly", (store) => store.getAllKeys(IDBKeyRange.bound([accountId], [accountId, []]))) as string[][];
+  return [...new Set(keys.flatMap(([, documentId, sceneId]) => (documentId && !sceneId?.includes(":") ? [documentId] : [])))];
+}
+
 async function openDraft(record: DraftRecord, vaultKey: Uint8Array): Promise<Draft | null> {
   const { accountId, documentId, tabId: sceneId, draftId, keyVersion } = record;
   try {

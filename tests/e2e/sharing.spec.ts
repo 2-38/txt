@@ -467,6 +467,36 @@ test("spec: a link turned off while it was on its way is off, and is not shown",
   expect(await page.evaluate(async (id) => (await (await fetch(`/api/v1/sheets/${id}/shares`)).json() as { modes: string[] }).modes, await openSheetId(page))).toEqual([]);
 });
 
+for (const isRefused of [false, true]) {
+  test(`spec: a link waits for the answer about turning it off, and is shown only if it still works (refused: ${isRefused})`, async ({ page }) => {
+    await sharedSheet(page, "旅のしおり");
+    await makeLink(page, "閲覧用");
+    await openShare(page);
+    const publish = await hold(page, SHARES, "PUT");
+    const turnOff = await hold(page, SHARES, "DELETE");
+    await row(page, "閲覧用リンクを作成").click();
+    await publish.held;
+    await tray(page).getByRole("button", { name: "戻る" }).click();
+    await row(page, "閲覧用リンクを無効にする").click();
+    await closeTray(page);
+    publish.let((route) => route.continue());
+    await turnOff.held;
+    await page.waitForTimeout(1_000);
+    await expect(tray(page)).toBeHidden();
+    turnOff.let((route) => (isRefused
+      ? route.fulfill({ status: 400, contentType: "application/json", body: '{"error":{"code":"BAD_REQUEST","message":"refused"}}' })
+      : route.continue()));
+    if (isRefused) {
+      await expect(trayTitle(page)).toHaveText("閲覧用リンク");
+      await expect(field(page)).toHaveValue(/#share-v1=/);
+      return;
+    }
+    await expect(page.locator("#toast")).toHaveText("リンクを無効にしました。");
+    await page.waitForTimeout(800);
+    await expect(tray(page)).toBeHidden();
+  });
+}
+
 test("spec: a link is not shown while the request that turns it off may still arrive", async ({ page }) => {
   await sharedSheet(page, "旅のしおり");
   await makeLink(page, "閲覧用");

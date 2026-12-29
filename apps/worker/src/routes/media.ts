@@ -43,16 +43,24 @@ routes.post("/uploads", async (c) => {
   assertWriteRequestAllowed(c.req.raw, auth.via, c.env);
   const documentId = await activeDocumentId(c);
   const sheetId = c.req.query("sheet");
+  let isDeleted = false;
   if (sheetId !== undefined) {
     const sheet = await c.env.DB.prepare("SELECT id FROM sheets WHERE id = ?1 AND account_id = ?2")
       .bind(sheetId, auth.accountId).first();
-    if (!sheet) throw notFound("sheet not found");
+    if (!sheet) {
+      // The start of an upload may have gone unanswered before its sheet was
+      // deleted. Asked for again it is found, so that it can be cancelled.
+      isDeleted = await c.env.DB.prepare("SELECT 1 FROM deleted_sheets WHERE id = ?1 AND account_id = ?2")
+        .bind(sheetId, auth.accountId).first() !== null;
+      if (!isDeleted) throw notFound("sheet not found");
+    }
   }
   const { media, partCount, replayed } = await startUpload(c.env, {
     request: c.req.raw,
     accountId: auth.accountId,
     documentId,
     sheetId,
+    isDeleted,
     now: nowMs(),
   });
   return c.json(
@@ -63,7 +71,8 @@ routes.post("/uploads", async (c) => {
       partBytes: NORMAL_PART_BYTES,
       cipherBytes: media.cipher_bytes,
       replayed,
-      ...(sheetId === undefined ? {} : { sheetId }),
+      // It belongs to no sheet any more: a page that misses its own here gives the upload up.
+      ...(sheetId === undefined || isDeleted ? {} : { sheetId }),
     },
     replayed ? 200 : 201,
   );

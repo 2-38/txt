@@ -203,6 +203,7 @@ routes.post("/sheets/:id", async (c) => {
     update.nonce, update.ciphertext, payloadHash, nowMs(), MAX_SHEETS).run();
   if (result.meta.changes === 1) return c.json({ id }, 201);
 
+  // Also no change: the sheet was deleted since (trigger deleted_sheet_stays_deleted).
   const existing = await c.env.DB.prepare(
     "SELECT revision, last_payload_hash32 FROM sheets WHERE id = ?1 AND account_id = ?2",
   ).bind(id, accountId).first<{ revision: number; last_payload_hash32: ArrayBuffer }>();
@@ -224,6 +225,59 @@ routes.patch("/sheets/:id", async (c) => {
     `UPDATE sheets SET hidden = ?3 WHERE id = ?1 AND account_id = ?2`,
   ).bind(c.req.param("id"), accountId, hidden ? 1 : 0).run();
   if (result.meta.changes !== 1) throw notFound("sheet not found");
+  return c.json({ ok: true });
+});
+
+/**
+ * Deletes one extra sheet (spec §21): the version its owner looked at, and no
+ * later one. Every statement asks for that very version, so a save that came
+ * first leaves all of it as it is.
+ */
+routes.delete("/sheets/:id", async (c) => {
+  const accountId = await activeWriter(c);
+  const ifMatch = c.req.header("if-match");
+  if (!ifMatch) throw preconditionRequired("If-Match is required");
+  const sheet = await loadDocumentMeta(c.env, accountId, c.req.param("id"));
+  if (!sheet) throw notFound("sheet not found");
+  if (normalizeEtag(ifMatch) !== etagFor(sheet)) throw preconditionFailed("sheet changed");
+
+  const seen = `EXISTS (SELECT 1 FROM sheets
+     WHERE id = ?1 AND account_id = ?2 AND sync_epoch = ?3 AND revision = ?4)`;
+  const statement = (sql: string, ...more: unknown[]): D1PreparedStatement =>
+    c.env.DB.prepare(sql).bind(sheet.id, accountId, sheet.sync_epoch, sheet.revision, ...more);
+  const results = await c.env.DB.batch([
+    // The references first: while one is there, a trigger refuses to let go of the attachment.
+    statement(`DELETE FROM sheet_media WHERE document_id = ?1 AND ${seen}`),
+    statement(`DELETE FROM sheet_recovery_media WHERE document_id = ?1 AND ${seen}`),
+    // The rows of the attachments outlive the sheet, which would take them
+    // along: only they lead to the objects in R2 and to the quota they use.
+    // Without a sheet they belong to no document, not to main either (triggers
+    // deleted_sheet_media_*), and the usual collection ends them after its
+    // grace period (spec §11.8).
+    statement(`INSERT INTO deleted_sheet_media (media_id) SELECT id FROM media WHERE sheet_id = ?1 AND ${seen}`),
+    statement(
+      `UPDATE media
+          SET sheet_id = NULL,
+              unreferenced_at = CASE WHEN state = 'ready' THEN COALESCE(unreferenced_at, ?5) ELSE unreferenced_at END
+        WHERE sheet_id = ?1 AND ${seen}`,
+      nowMs(),
+    ),
+    // The request that made it may still arrive once more: a trigger on
+    // `sheets` refuses the id from now on.
+    statement(
+      `INSERT INTO deleted_sheets (id, account_id)
+       SELECT id, account_id FROM sheets
+        WHERE id = ?1 AND account_id = ?2 AND sync_epoch = ?3 AND revision = ?4`,
+    ),
+    // Its links and its restore point go with the row.
+    statement(
+      `DELETE FROM sheets WHERE id = ?1 AND account_id = ?2 AND sync_epoch = ?3 AND revision = ?4 RETURNING id`,
+    ),
+  ]);
+  if (results.at(-1)?.results.length !== 1) {
+    if (await loadDocumentMeta(c.env, accountId, sheet.id)) throw preconditionFailed("sheet changed");
+    throw notFound("sheet not found");
+  }
   return c.json({ ok: true });
 });
 

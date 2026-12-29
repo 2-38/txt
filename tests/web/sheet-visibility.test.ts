@@ -14,6 +14,7 @@ function harness(ids: string[] = ["a", "b"]) {
   const told: string[] = [];
   const waiting: Array<(how?: "fail") => void> = [];
   let failures = 0;
+  const reasons: Array<[string, unknown]> = [];
   const visibility = new SheetVisibility({
     send: (id, hidden) => new Promise<void>((resolve, reject) => {
       told.push(`${id}:${hidden ? "hide" : "show"}`);
@@ -24,10 +25,11 @@ function harness(ids: string[] = ["a", "b"]) {
       });
     }),
     show: (id, hidden) => { shown.set(id, hidden); },
-    failed: () => { failures += 1; },
+    failed: (id, error) => { failures += 1; reasons.push([id, error]); },
   });
   const settle = () => new Promise<void>((resolve) => { setTimeout(resolve); });
   return {
+    reasons,
     visibility, shown, server, told, settle,
     toggle: (id: string) => visibility.change(id, !shown.get(id)),
     /** The oldest request that is on its way gets its answer. */
@@ -71,6 +73,7 @@ describe("hiding and showing sheets", () => {
     await h.answer("fail");
     expect(h.shown.get("a")).toBe(false);
     expect(h.failures()).toBe(1);
+    expect(h.reasons).toEqual([["a", new TypeError("offline")]]);
     h.toggle("a");
     await h.answer();
     expect(h.server.get("a")).toBe(true);
@@ -130,5 +133,21 @@ describe("hiding and showing sheets", () => {
     await h.answer();
     expect(h.server.get("a")).toBe(true);
     expect(h.shown.get("a")).toBe(true);
+  });
+
+  it("spec: a sheet that is deleted takes its changes along, and nothing is said about them", async () => {
+    const h = harness();
+    h.toggle("a");
+    h.toggle("b"); // waits for the first one
+    await h.settle();
+    for (const id of ["a", "b"]) {
+      h.visibility.forget(id);
+      h.shown.delete(id);
+    }
+    await h.answer("fail"); // the server does not know it any more
+    expect(h.failures()).toBe(0);
+    expect(h.told).toEqual(["a:hide"]);
+    h.visibility.keep(() => false);
+    expect(h.shown.size).toBe(0);
   });
 });

@@ -1766,6 +1766,27 @@ button.row > * {
   margin-left: -6px;
 }
 
+/* A row that does something, and beside it a button of its own. */
+.row-pair {
+  display: flex;
+  align-items: center;
+}
+
+.row-pair > .row {
+  flex: 1;
+  min-width: 0;
+}
+
+.row-pair > .icon-button {
+  flex: none;
+  color: var(--muted);
+}
+
+.row-pair > .icon-button svg {
+  width: 20px;
+  height: 20px;
+}
+
 .row-letter {
   flex: none;
   width: 20px;
@@ -1797,6 +1818,17 @@ button.row > * {
   line-height: 1.45;
   color: var(--muted);
   text-wrap: pretty;
+}
+
+.row-sub,
+.sheet-card .sheet-card-more {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sheet-card .sheet-card-more {
+  font-size: 13px;
 }
 
 .row:has(.row-end) .row-text {
@@ -1979,8 +2011,46 @@ button.row:not(:disabled):active {
   color: var(--danger);
 }
 
+.tray-say.is-done {
+  color: var(--fg);
+}
+
 .tray-failed {
   font-size: 13px;
+}
+
+/* The sheet a question is about. */
+.sheet-card {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--tint);
+}
+
+.sheet-card > .icon {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin-top: 2px;
+  color: var(--muted);
+}
+
+.sheet-card > div {
+  min-width: 0;
+}
+
+.sheet-card .sheet-card-name {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
 .tray-keys {

@@ -449,6 +449,11 @@ class ApiClient {
     return this.request<{ ok: boolean }>(this.documentPath(id), { method: "PATCH", json: { hidden }, untilAnswered: true });
   }
 
+  /** Only the version with this `etag`. */
+  deleteSheet(id: string, etag: string) {
+    return this.request<{ ok: boolean }>(this.documentPath(id), { method: "DELETE", headers: { "if-match": etag } });
+  }
+
   /** `ids`: missing in the answer of a server of the version before. */
   listShareModes(id: string) {
     return this.request<LinkList & { modes: ShareMode[] }>(`${this.documentPath(id)}/shares`);

@@ -44,6 +44,10 @@ class Device {
         get: (key: string[]) => { work = () => this.records.get(key[2]!); return request; },
         delete: (key: string[]) => { work = () => void this.records.delete(key[2]!); return request; },
         getAll: () => { work = () => [...this.records.values()]; return request; },
+        getAllKeys: () => {
+          work = () => [...this.records.values()].map(({ accountId, documentId, tabId }) => [accountId, documentId, tabId]);
+          return request;
+        },
       }),
     };
     this.answer("transaction", () => {
@@ -247,5 +251,14 @@ describe("drafts on the device", () => {
     device.wake();
     await vi.advanceTimersByTimeAsync(0);
     expect((await page.loadDraft(SHEET))?.documentJson).toBe("new");
+  });
+
+  it("spec: tells which sheets have words of tabs on this device: one of them may have been deleted", async () => {
+    const { draftedDocuments, saveDraft } = await openPage();
+    expect(await draftedDocuments(SHEET.accountId)).toEqual([]);
+    await saveDraft({ ...draftOf("mine") });
+    await saveDraft({ ...draftOf("as a guest"), documentId: "33333333-3333-4333-8333-333333333333", scope: "shared:" });
+    await saveDraft({ ...draftOf("no sheet yet"), documentId: "44444444-4444-4444-8444-444444444444", sceneId: "blank:1" });
+    expect(await draftedDocuments(SHEET.accountId)).toEqual([SHEET.documentId]);
   });
 });

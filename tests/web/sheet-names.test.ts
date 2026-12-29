@@ -71,7 +71,7 @@ function harness(sheets: FakeSheet[]) {
           describing += 1;
           if (readersHeld) await ended; // a worker that is ended gives no answer, only an error
           if (data.ciphertext === "broken") throw new Error("decrypt failed");
-          return { preview: data.ciphertext.trim().split("\n")[0]!, hasMedia: false, blank: data.ciphertext === "" };
+          return { preview: data.ciphertext.trim().split("\n")[0]!, more: data.ciphertext.trim().split("\n").slice(1).join(" "), hasMedia: false, blank: data.ciphertext === "" };
         },
         close: () => { readersOpen -= 1; end(new Error("locked")); },
       };
@@ -96,6 +96,23 @@ function harness(sheets: FakeSheet[]) {
 }
 
 describe("the names of the extra sheets", () => {
+  it("spec: sheets that go by the same name are counted, oldest first, hidden and blank ones too", async () => {
+    const h = harness([
+      { id: "a", text: "買い物\nりんご" }, { id: "b", text: "" }, { id: "c", text: "買い物\u200b", hidden: true },
+      { id: "d", text: "読みたい本" }, { id: "e", text: "", hidden: true }, { id: "f", text: "買い物\nねじ" },
+    ]);
+    h.names.open(vault());
+    expect(h.names.twin("a")).toBeNull();
+    await h.names.refresh();
+    const twins = () => h.names.entries.map(({ id }) => { const twin = h.names.twin(id); return twin && `${twin.number}/${twin.total}`; });
+    expect(twins()).toEqual(["1/3", "1/2", "2/3", null, "2/2", "3/3"]);
+    expect([h.names.moreOf("a"), h.names.moreOf("f"), h.names.moreOf("b")]).toEqual(["りんご", "ねじ", ""]);
+    h.names.remove("a");
+    expect(twins()).toEqual(["1/2", "1/2", null, "2/2", "2/2"]);
+    h.names.wipe();
+    expect(h.names.moreOf("f")).toBe("");
+  });
+
   it("spec: one reader for all of them, the visible ones first", async () => {
     const h = harness([{ id: "a", text: "遠足の持ち物\n水筒" }, { id: "b", text: "", hidden: true }, { id: "c", text: "読みたい本" }]);
     h.names.open(vault());
@@ -212,7 +229,7 @@ describe("the names of the extra sheets", () => {
     const done = h.names.refresh();
     const release = h.holdRequests(); // the list is through, the sheet is on its way
     await vi.waitFor(() => expect(h.requests).toContain("read:a"));
-    h.names.note("a", { preview: "いまの題", hasMedia: false, blank: false });
+    h.names.note("a", { preview: "いまの題", more: "", hasMedia: false, blank: false });
     release();
     await done;
     expect(h.names.nameOf("a")).toBe("いまの題");
@@ -380,5 +397,30 @@ describe("using a blank sheet again", () => {
     expect(await h.names.isUnused("b")).toBe(true);
     h.fail("shares:");
     expect(await h.names.isUnused("b")).toBeUndefined(); // nobody could be asked: not a no
+  });
+
+  it("spec: a deleted sheet makes room at once, and a list from before does not bring it back", async () => {
+    const h = harness([{ id: "a", text: "first" }, { id: "b", text: "second" }]);
+    h.names.open(vault());
+    await h.names.refresh();
+    const release = h.holdRequests("list");
+    const looking = h.names.refresh();
+    h.names.remove("a");
+    expect(h.names.entries.map(({ id }) => id)).toEqual(["b"]);
+    expect(h.names.nameOf("a")).toBeNull();
+    h.sheets.splice(0, 1);
+    release();
+    await looking;
+    expect(h.names.entries.map(({ id }) => id)).toEqual(["b"]);
+    expect(h.names.nameOf("b")).toBe("second");
+  });
+
+  it("spec: the name of a sheet that another device deleted is not kept", async () => {
+    const h = harness([{ id: "a", text: "first" }, { id: "b", text: "second" }]);
+    h.names.open(vault());
+    await h.names.refresh();
+    h.sheets.splice(0, 1);
+    await h.names.refresh(true);
+    expect(h.names.nameOf("a")).toBeNull();
   });
 });

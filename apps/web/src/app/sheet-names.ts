@@ -50,6 +50,10 @@ const BLANK_WAIT_MS = 1_000;
 /** A sign that turns the direction of writing turns only the text it stands in, not the bar. */
 const DIRECTION = /[\u202a-\u202e\u2066-\u2069]/gu;
 
+/** Two names that look the same are the same: signs that cannot be seen make no difference. */
+const looksLike = (name: string): string =>
+  name.normalize("NFC").replace(/\p{Default_Ignorable_Code_Point}/gu, "").replace(/\s+/gu, " ").trim();
+
 function sheetHeading({ preview, hasMedia }: SheetContent): string {
   return preview.replace(DIRECTION, "") || (hasMedia ? t("添付") : t("白紙のシート"));
 }
@@ -116,6 +120,28 @@ export class SheetNames {
     return t("追加シート {number}", { number: String(this.entries.findIndex((entry) => entry.id === id) + 1) });
   }
 
+  /** Which one of the sheets that go by the same name it is, oldest first and hidden ones included. null: the only one. */
+  twin(id: string): { number: number; total: number } | null {
+    const nameOf = (sheet: string): string | null => {
+      const name = this.nameOf(sheet);
+      return name === null ? null : looksLike(name);
+    };
+    const name = nameOf(id);
+    const twins = name === null ? [] : this.entries.filter((entry) => nameOf(entry.id) === name);
+    const at = twins.findIndex((entry) => entry.id === id);
+    return at < 0 || twins.length < 2 ? null : { number: at + 1, total: twins.length };
+  }
+
+  /** The version whose name this is. undefined: not read, or written here since. */
+  etagOf(id: string): string | undefined {
+    return this.contents.get(id)?.etag;
+  }
+
+  /** The text behind the name, cut short. */
+  moreOf(id: string): string {
+    return this.contents.get(id)?.more.replace(DIRECTION, "") ?? "";
+  }
+
   isBlank(id: string): boolean {
     return this.contents.get(id)?.blank === true;
   }
@@ -130,6 +156,20 @@ export class SheetNames {
     if (this.entry(id)) return;
     this.revision += 1;
     this.entries = [...this.entries, { id, hidden: false, hasRecovery: false }];
+  }
+
+  /** A sheet that was deleted: it is nowhere any more, and takes up no place. */
+  remove(id: string): void {
+    this.revision += 1;
+    this.entries = this.entries.filter((entry) => entry.id !== id);
+    this.forget(id);
+    this.options.onChange();
+  }
+
+  private forget(id: string): void {
+    this.contents.delete(id);
+    this.unreadable.delete(id);
+    this.shared.delete(id);
   }
 
   change(id: string, fields: Partial<Omit<SheetEntry, "id">>): void {
@@ -293,6 +333,9 @@ export class SheetNames {
       return;
     }
     this.listed = true;
+    // Deleted on another device: their names go as well.
+    const open = this.options.openSheet?.();
+    for (const id of [...this.contents.keys()]) if (id !== open && !this.entry(id)) this.forget(id);
     this.options.onChange();
   }
 

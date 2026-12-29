@@ -13,7 +13,7 @@ interface SheetVisibilityOptions {
   /** Puts it into the list and on the page. */
   show(id: string, hidden: boolean): void;
   /** A change did not reach the server, and has been taken back. */
-  failed(): void;
+  failed(id: string, error: unknown): void;
 }
 
 export class SheetVisibility {
@@ -44,6 +44,12 @@ export class SheetVisibility {
     }
   }
 
+  /** The sheet was deleted: what was still to be said about it does not matter any more. */
+  forget(id: string): void {
+    this.wanted.delete(id);
+    this.stored.delete(id);
+  }
+
   /** The session is over, and with it what is still waiting. What has left already keeps its turn. */
   end(): void {
     this.epoch += 1;
@@ -56,13 +62,15 @@ export class SheetVisibility {
     const before = this.stored.get(id);
     if (hidden === undefined || before === undefined) return; // told already
     let failed = false;
+    let reason: unknown;
     if (hidden !== before) {
       try {
         await this.options.send(id, hidden);
-      } catch {
+      } catch (error) {
         failed = true;
+        reason = error;
       }
-      if (epoch !== this.epoch) return;
+      if (epoch !== this.epoch || !this.wanted.has(id)) return;
       if (failed) this.wanted.set(id, before);
       else this.stored.set(id, hidden);
     }
@@ -72,6 +80,6 @@ export class SheetVisibility {
     this.stored.delete(id);
     // Also when it is there already: a list that was asked for before this answer is out of date.
     this.options.show(id, now);
-    if (failed) this.options.failed();
+    if (failed) this.options.failed(id, reason);
   }
 }

@@ -21,12 +21,18 @@ export interface TrayRow {
   /** null: still being read. A grey bar holds the place. */
   label: string | null;
   hint?: string;
+  /** Tells it from the other rows with the same label. */
+  tag?: string;
+  /** One quiet line with "…", with words of the user in it. */
+  sub?: string;
   /** Quiet word at the right edge. */
   end?: string;
   /** Another step follows, or this is the one that is open. */
   mark?: "next" | "check";
   /** A smaller action of its own, in a row that does nothing itself. */
   action?: { label: string; run(): void };
+  /** An action of its own beside a row that does something itself. */
+  aside?: { icon: IconName; label(name: string | null, tag?: string): string; run(): void };
   lang?: string;
   current?: boolean;
   /** Makes the row a switch. */
@@ -92,7 +98,7 @@ export class Tray {
   private request: OpenRequest | null = null;
   private page: TrayPage | null = null;
   private finish: ((closed: boolean) => void) | null = null;
-  private readonly rows = new Map<string, { element: HTMLElement; row: TrayRow }>();
+  private readonly rows = new Map<string, { element: HTMLElement; aside?: HTMLButtonElement; row: TrayRow }>();
   /** When the page on show came up, and where the tap was that asked for it. */
   private step = { at: Number.NEGATIVE_INFINITY, x: 0, y: 0 };
   private openAt = Number.NEGATIVE_INFINITY;
@@ -204,6 +210,7 @@ export class Tray {
     const focused = node.contains(document.activeElement);
     entry.row = { ...entry.row, ...fields };
     this.fill(node, entry.row);
+    if (entry.aside) name(entry.aside, entry.row);
     // The smaller action in a row is drawn anew; the focus stays on it.
     if (focused && !node.contains(document.activeElement)) node.querySelector("button")?.focus({ preventScroll: true });
     this.markEdges();
@@ -224,10 +231,36 @@ export class Tray {
     this.markEdges();
   }
 
-  /** A change that failed; a toast would lie behind the tray. */
-  say(text: string): void {
-    const line = this.dialog.querySelector(".tray-say");
-    if (line) setPhrases(line as HTMLElement, text);
+  /** Takes one row away; the others stay as they are, and with them the focus. If it was on this one, the next one has it. */
+  remove(id: string): void {
+    const entry = this.rows.get(id);
+    if (!entry) return;
+    const node = entry.element.closest(".row-pair") ?? entry.element;
+    const rows = [...this.dialog.querySelectorAll<HTMLElement>("button.row:not(:disabled)")];
+    const at = rows.indexOf(entry.element);
+    const next = node.contains(document.activeElement) ? rows[at + 1] ?? rows[at - 1] : undefined;
+    this.rows.delete(id);
+    node.remove();
+    if (next) {
+      // A key on its way was meant for the row that is gone.
+      this.step.at = performance.now();
+      this.placed = next;
+      next.focus({ preventScroll: true });
+    }
+    this.markEdges();
+  }
+
+  /** A change that failed, or one that is `done`; a toast would lie behind the tray. */
+  say(text: string, done = false): void {
+    const line = this.dialog.querySelector<HTMLElement>(".tray-say");
+    if (!line) return;
+    line.classList.toggle("is-done", done);
+    setPhrases(line, text);
+  }
+
+  /** What `say()` last said on the page on show; the next page begins without it. */
+  get said(): string {
+    return this.dialog.querySelector(".tray-say")?.textContent ?? "";
   }
 
   private quiet(since: number): boolean {
@@ -275,7 +308,7 @@ export class Tray {
       this.page.shortcut.run();
       return;
     }
-    const rows = [...this.dialog.querySelectorAll<HTMLElement>("button.row:not(:disabled), .row button")];
+    const rows = [...this.dialog.querySelectorAll<HTMLElement>("button.row:not(:disabled), .row button, .row-pair > .icon-button")];
     if (rows.length === 0) return;
     const at = rows.indexOf(document.activeElement as HTMLElement);
     const to = { ArrowDown: at + 1, ArrowUp: at < 0 ? -1 : at - 1, Home: 0, End: -1 }[event.key];
@@ -374,14 +407,20 @@ export class Tray {
 
   private row(row: TrayRow): HTMLElement {
     const node = element(row.run ? "button" : "div", "row");
-    const entry = { element: node, row };
+    const entry: { element: HTMLElement; aside?: HTMLButtonElement; row: TrayRow } = { element: node, row };
     if (row.id) this.rows.set(row.id, entry);
     if (row.run) {
       (node as HTMLButtonElement).type = "button";
       node.addEventListener("click", () => { if (!entry.row.busy) entry.row.run?.(); });
     }
     this.fill(node, row);
-    return node;
+    if (!row.aside) return node;
+    const { aside } = row;
+    entry.aside = iconButton("", aside.icon, () => { if (!entry.row.busy) aside.run(); });
+    name(entry.aside, row);
+    const pair = element("div", "row-pair");
+    pair.append(node, entry.aside);
+    return pair;
   }
 
   private fill(node: HTMLElement, row: TrayRow): void {
@@ -404,6 +443,7 @@ export class Tray {
     sign.setAttribute("aria-hidden", "true");
     const text = element("span", "row-text");
     text.append(row.label === null ? element("span", "row-waiting") : (row.oneLine ? element : phrased)("span", "row-label", row.label));
+    if (row.sub) text.append(element("span", "row-hint row-sub", row.sub));
     if (row.hint) text.append(phrased("span", "row-hint", row.hint));
     const parts: Element[] = [sign, text];
     if (row.end) parts.push(phrased("span", "row-end", row.end));
@@ -424,6 +464,13 @@ export class Tray {
 }
 
 let described = 0;
+
+/** Several rows have the same button: its name says which sheet it is for. */
+function name(aside: HTMLButtonElement, row: TrayRow): void {
+  const label = row.aside!.label(row.label, row.tag);
+  aside.title = label;
+  aside.setAttribute("aria-label", label);
+}
 
 function inside(node: Element, x: number, y: number): boolean {
   const box = node.getBoundingClientRect();

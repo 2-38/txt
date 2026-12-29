@@ -393,7 +393,8 @@ export async function createArchiveAndReset(
     const pre = await env.DB.prepare(
       `SELECT COUNT(*) AS n FROM json_each(?1) j
          JOIN media m ON m.id = j.value
-        WHERE m.document_id = ?2 AND m.sheet_id IS NULL AND m.account_id = ?3 AND m.state = 'ready'`,
+        WHERE m.document_id = ?2 AND m.sheet_id IS NULL AND m.account_id = ?3 AND m.state = 'ready'
+          AND NOT EXISTS (SELECT 1 FROM deleted_sheet_media WHERE media_id = m.id)`,
     )
       .bind(idsJson, row.id, accountId)
       .first<{ n: number }>();
