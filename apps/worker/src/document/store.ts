@@ -341,6 +341,15 @@ export async function applyDocumentUpdate(
   );
 
   if (options.restoreMutationId) {
+    // Putting the sheet back ends sharing of both kinds. Of a kind that has no
+    // link just now, a request that was sent before may still be on its way:
+    // it is counted here, the others by the trigger `count_share_ends`.
+    statements.push(env.DB.prepare(
+      `UPDATE sheets
+          SET read_shares_ended = read_shares_ended + NOT EXISTS (SELECT 1 FROM sheet_shares WHERE sheet_id = ?1 AND mode = 'read'),
+              edit_shares_ended = edit_shares_ended + NOT EXISTS (SELECT 1 FROM sheet_shares WHERE sheet_id = ?1 AND mode = 'edit')
+        WHERE id = ?1 AND ${casGuard}`,
+    ).bind(row.id, nextRevision, update.mutationId, payloadHash));
     statements.push(env.DB.prepare(
       `DELETE FROM sheet_shares WHERE sheet_id = ?1 AND ${casGuard}`,
     ).bind(row.id, nextRevision, update.mutationId, payloadHash));

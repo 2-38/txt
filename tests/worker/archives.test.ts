@@ -947,6 +947,51 @@ describe("additional sheets and existing archive isolation", () => {
     expect(await links(elsewhere!)).toMatchObject({ ids: [], ended: { read: 0, edit: 0 } });
   });
 
+  it.each(["edit", "read", "", "read edit"])("spec: once the sheet was put back, no link of either kind that was asked for before is made (links then: %s)", async (then) => {
+    const there = then.split(" ").filter(Boolean);
+    const owner = await seedActiveAccount();
+    const headers = { ...webHeaders, cookie: owner.cookie };
+    const [url, elsewhere] = [1, 2].map(() => `${BASE}/api/v1/sheets/${crypto.randomUUID()}`);
+    for (const sheet of [url!, elsewhere!]) expect((await SELF.fetch(sheet, { method: "POST", headers, body: JSON.stringify(documentBody()) })).status).toBe(201);
+    const etagOf = async (sheet = url!) => (await SELF.fetch(sheet, { headers })).headers.get("etag")!;
+    const links = async (sheet = url!) => (await (await SELF.fetch(`${sheet}/shares`, { headers })).json()) as { modes: string[]; ended: Record<"read" | "edit", number> };
+    const put = async (mode: string, ended: number, sheet = url!) => {
+      const { id, publicKey } = await prepareShareURL(BASE, new Uint8Array(32));
+      return (await SELF.fetch(`${sheet}/shares/${mode}`, {
+        method: "PUT", headers: { ...headers, "if-match": await etagOf(sheet) }, body: JSON.stringify({ id, publicKey, replaces: null, ended }),
+      })).status;
+    };
+    const off = async (mode: string) => expect((await SELF.fetch(`${url}/shares/${mode}`, { method: "DELETE", headers })).status).toBe(200);
+    // There is something to put back once an edit link was made.
+    expect(await put("edit", 0)).toBe(200);
+    if (!there.includes("edit")) await off("edit");
+    if (there.includes("read")) expect(await put("read", 0)).toBe(200);
+    expect((await links()).modes.sort()).toEqual([...there].sort());
+    const { ended: before } = await links();
+    const { document } = await (await SELF.fetch(`${url}/recovery`, { headers })).json() as { document: { mutationId: string } };
+    const restoring = { method: "PUT", headers: { ...headers, "if-match": await etagOf(), "x-txt-recovery-mutation": document.mutationId }, body: JSON.stringify(documentBody(1)) };
+
+    // One that is refused ends nothing.
+    expect((await SELF.fetch(`${url}/recovery`, { ...restoring, headers: { ...restoring.headers, "x-txt-recovery-mutation": crypto.randomUUID() } })).status).toBe(412);
+    expect((await links()).ended).toEqual(before);
+    expect((await links()).modes.sort()).toEqual([...there].sort());
+
+    expect((await SELF.fetch(`${url}/recovery`, restoring)).status).toBe(200);
+    const after = { read: before.read + 1, edit: before.edit + 1 };
+    expect(await links()).toEqual({ modes: [], ids: [], ended: after });
+    for (const kind of ["read", "edit"] as const) expect(await put(kind, before[kind])).toBe(412);
+    expect((await links()).modes).toEqual([]);
+    // What is asked for from now on is made, and the other sheet has nothing to do with it.
+    for (const kind of ["read", "edit"] as const) {
+      expect(await put(kind, after[kind])).toBe(200);
+      expect(await put(kind, 0, elsewhere)).toBe(200);
+    }
+    // Turning one off concerns its kind only.
+    await off("read");
+    expect(await links()).toMatchObject({ modes: ["edit"], ended: { read: after.read + 1, edit: after.edit } });
+    expect(await links(elsewhere)).toMatchObject({ ended: { read: 0, edit: 0 } });
+  });
+
   it("spec: links and what can be put back stay as they were when their ends begin to be counted", async () => {
     const owner = await seedActiveAccount();
     const id = crypto.randomUUID();
