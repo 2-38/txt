@@ -3266,8 +3266,8 @@ function searchAgain(): void {
 /**
  * Text on this device for a sheet that is no more: it was deleted, here or on
  * another device, while a tab still had something to send. No sheet will ever
- * bring it back, so it is offered for one of its own (spec §21). false: the
- * server could not be asked about all of it, and nothing was offered.
+ * bring it back, so it is offered for one of its own (spec §21). false:
+ * something is left that could not be looked at; what could be is offered.
  */
 async function findWordsOfGoneSheets(vault: UnlockedVault): Promise<boolean> {
   const { mainDocumentId, documentId, sessionGeneration: generation } = state;
@@ -3278,37 +3278,44 @@ async function findWordsOfGoneSheets(vault: UnlockedVault): Promise<boolean> {
   await sheetNames.listing;
   if (!sheetNames.listed || !here()) return false;
   const found: WaitingWords[] = [];
-  for (const id of drafted.filter((sheet) => !sheetNames.entry(sheet))) {
-    // The list may be older than the sheet: only the server's own word counts.
-    const isGone = await api.document(undefined, id).then(() => false, (error: unknown) => {
-      if (isMissing(error)) return true;
-      throw error;
-    });
-    if (!here()) return false;
-    if (!isGone) continue;
-    const own = await loadDraft({ vaultKey, accountId, documentId: id, keyVersion });
-    const left = await loadLeftDrafts({ vaultKey, accountId, documentId: id, scope: "" });
-    if (!here()) return false;
-    for (const { model, sceneId, draftId } of [...(own ? [{ ...own, gone: true }] : []), ...left].flatMap(readText)) {
-      const text = textOnly(model);
-      if (isEmptyDocumentModel(text)) void clearDraft({ accountId, documentId: id, sceneId, draftId }).catch(() => undefined);
-      else {
-        const losesMedia = id === mediaLostWith || model.blocks.some(({ type }) => type === "media");
-        found.push({ model: text, documentId: id, sceneId, draftId, here: false, losesMedia });
+  const waiting = new Set(waitingWords.map((words) => words.documentId)); // found by an earlier search
+  let isDone = true;
+  for (const id of drafted.filter((sheet) => !waiting.has(sheet) && !sheetNames.entry(sheet))) {
+    try {
+      // The list may be older than the sheet: only the server's own word counts.
+      const isGone = await api.document(undefined, id).then(() => false, (error: unknown) => {
+        if (isMissing(error)) return true;
+        throw error;
+      });
+      if (!here()) return false;
+      if (!isGone) continue;
+      const own = await loadDraft({ vaultKey, accountId, documentId: id, keyVersion });
+      const left = await loadLeftDrafts({ vaultKey, accountId, documentId: id, scope: "" });
+      if (!here()) return false;
+      for (const { model, sceneId, draftId } of [...(own ? [{ ...own, gone: true }] : []), ...left].flatMap(readText)) {
+        const text = textOnly(model);
+        if (isEmptyDocumentModel(text)) void clearDraft({ accountId, documentId: id, sceneId, draftId }).catch(() => undefined);
+        else {
+          const losesMedia = id === mediaLostWith || model.blocks.some(({ type }) => type === "media");
+          found.push({ model: text, documentId: id, sceneId, draftId, here: false, losesMedia });
+        }
       }
+    } catch {
+      isDone = false; // the words of the others do not wait for this one
     }
+    if (!here()) return false;
   }
   waitingWords.push(...found);
   state.pendingImport ??= waitingWords[0]?.model ?? null;
   const next = waitingWords[0];
   if (next && found.includes(next) && !askedAbout.has(placeOf(next))) {
-    // The list may come late, in the middle of a conversion.
+    // The list may come late, in the middle of a conversion or of a switch, which would close the question.
     void (async () => {
-      while (here() && !(state.editor?.isSafePoint() ?? true)) await pause(50);
+      while (here() && (state.switchingSheet || !(state.editor?.isSafePoint() ?? true))) await pause(50);
       if (here()) await offerImport();
     })();
   }
-  return true;
+  return isDone;
 }
 
 /** The text only: an attachment belongs to the sheet it was put on. */

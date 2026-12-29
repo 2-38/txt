@@ -410,6 +410,122 @@ test("spec: words left on a deleted sheet are offered once the list can be had, 
   await expect(question(page)).toHaveCount(0);
 });
 
+for (const at of ["first", "last"] as const) {
+  test(`spec: one sheet that nobody can ask about does not hold back the words of another, and comes later, once (${at})`, async ({ page }) => {
+    await register(page);
+    await write(page, "メインの文");
+    const sheets: Array<{ id: string; words: string }> = [];
+    for (const name of ["一枚目", "二枚目"]) sheets.push({ id: await newSheet(page, name), words: `${name}に残した行` });
+    await page.route(ONE_SHEET, (route) => (route.request().method() === "PUT" ? route.abort("internetdisconnected") : route.fallback()));
+    for (const { id, words } of sheets) {
+      if (await openSheetId(page) !== id) {
+        await page.goto("/"); // a switch would wait for the save
+        await expect(editor(page)).toHaveText("メインの文");
+        await selectSheet(page, words.slice(0, 3));
+      }
+      await editor(page).fill(words);
+      await expect(status(page)).toHaveText("端末に保存済み・未同期");
+      await page.waitForTimeout(600);
+    }
+    await page.goto("/privacy");
+    for (const { id } of sheets) expect(await deleteElsewhere(page, id)).toBe(200);
+    sheets.sort((a, b) => (a.id < b.id ? -1 : 1)); // as the device lists them
+    const [cut, other] = at === "first" ? [sheets[0]!, sheets[1]!] : [sheets[1]!, sheets[0]!];
+    let isCut = true;
+    await page.route(ONE_SHEET, (route) => (isCut && route.request().url().includes(cut.id) ? route.abort("internetdisconnected") : route.fallback()));
+    await page.goto("/");
+    await expect(question(page)).toContainText(other.words, { timeout: 20_000 });
+    // Another list while it is open: it is not found twice.
+    await page.evaluate(() => { window.dispatchEvent(new Event("focus")); });
+    await page.waitForTimeout(3_500);
+    await page.evaluate(() => { window.dispatchEvent(new Event("focus")); });
+    await question(page).getByRole("button", { name: "破棄する" }).click();
+    await expect(question(page)).toHaveCount(0);
+    await expect.poll(() => draftsOf(page, other.id)).toBe(0);
+    expect(await draftsOf(page, cut.id)).toBeGreaterThan(0);
+    isCut = false;
+    await page.waitForTimeout(3_500);
+    await page.evaluate(() => { window.dispatchEvent(new Event("focus")); });
+    await expect(question(page)).toContainText(cut.words, { timeout: 20_000 });
+    await page.waitForTimeout(500);
+    await question(page).getByRole("button", { name: "追加シートとして取り込む" }).click();
+    await expect(editor(page)).toHaveText(cut.words);
+    await page.waitForTimeout(1_000);
+    await expect(question(page)).toHaveCount(0);
+    expect(await serverSheets(page)).toHaveLength(1);
+  });
+}
+
+for (const how of ["goes through", "fails"] as const) {
+  test(`spec: words that are found while others are being taken in are offered after the switch, and stay (it ${how})`, async ({ page }) => {
+    await register(page);
+    await write(page, "メインの文");
+    const sheets: Array<{ id: string; words: string }> = [];
+    for (const name of ["一枚目", "二枚目"]) sheets.push({ id: await newSheet(page, name), words: `${name}に残した行` });
+    const old = sheets.map(({ id }) => id);
+    await page.route(ONE_SHEET, (route) => (route.request().method() === "PUT" ? route.abort("internetdisconnected") : route.fallback()));
+    for (const { id, words } of sheets) {
+      if (await openSheetId(page) !== id) {
+        await page.goto("/"); // a switch would wait for the save
+        await expect(editor(page)).toHaveText("メインの文");
+        await selectSheet(page, words.slice(0, 3));
+      }
+      await editor(page).fill(words);
+      await expect(status(page)).toHaveText("端末に保存済み・未同期");
+      await page.waitForTimeout(600);
+    }
+    await page.goto("/privacy");
+    for (const id of old) expect(await deleteElsewhere(page, id)).toBe(200);
+    const [first, second] = sheets as [typeof sheets[0], typeof sheets[0]];
+
+    // The second cannot be asked about at first; then its answer waits for `answer`.
+    let answer: () => void = () => undefined;
+    const answered = new Promise<void>((resolve) => { answer = resolve; });
+    let isCut = true;
+    let asked = 0;
+    // The new sheet is there, and reading it waits for `open`.
+    let open: () => void = () => undefined;
+    const opened = new Promise<void>((resolve) => { open = resolve; });
+    let reads = 0;
+    await page.route(ONE_SHEET, async (route) => {
+      const url = route.request().url();
+      if (route.request().method() !== "GET") return route.fallback();
+      if (url.includes(second.id)) {
+        if (isCut) return route.abort("internetdisconnected");
+        asked += 1;
+        await answered;
+      } else if (!url.includes(first.id) && (reads += 1) === 1) {
+        await opened;
+        if (how === "fails") return route.abort("internetdisconnected");
+      }
+      return route.fallback();
+    });
+    await page.goto("/");
+    await expect(question(page)).toContainText(first.words, { timeout: 20_000 });
+    isCut = false;
+    await page.waitForTimeout(3_500);
+    await page.evaluate(() => { window.dispatchEvent(new Event("focus")); });
+    await expect.poll(() => asked).toBe(1);
+    await question(page).getByRole("button", { name: "追加シートとして取り込む" }).click();
+    await expect.poll(() => reads).toBe(1);
+    const looked = page.waitForResponse((response) => response.url().includes(second.id));
+    answer();
+    await looked;
+    await page.waitForTimeout(700);
+    await expect(question(page)).toHaveCount(0); // it would go with the switch
+    open();
+    await expect(question(page)).toContainText(second.words, { timeout: 20_000 });
+    await expect(editor(page)).toHaveText(how === "fails" ? "メインの文" : first.words);
+    await page.waitForTimeout(1_500);
+    await expect(question(page)).toContainText(second.words);
+    await question(page).getByRole("button", { name: "追加シートとして取り込む" }).click();
+    await expect(editor(page)).toHaveText(second.words);
+    await page.waitForTimeout(1_000);
+    await expect(question(page)).toHaveCount(0);
+    expect(await serverSheets(page)).toHaveLength(2);
+  });
+}
+
 test("spec: a list that comes after a lock brings nothing of the sheets before to the entrance, nor to another account", async ({ page, context }) => {
   const { client, authenticatorId } = await installVirtualAuthenticator(page, { hasPrf: true });
   await page.goto("/");
