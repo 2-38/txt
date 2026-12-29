@@ -305,6 +305,23 @@ export async function applyDocumentUpdate(
       options.restoreMutationId ?? null,
     ),
   );
+  if (options.restoreMutationId) {
+    // Putting the sheet back ends sharing of both kinds. Of a kind that has no
+    // link just now, a request that was sent before may still be on its way:
+    // it is counted here, the others by the trigger `count_share_ends`.
+    // `changes()` ties both statements to this batch's own update, so they
+    // stand right after it: an equal request that comes second would pass
+    // `casGuard` and end links that were made since.
+    statements.push(
+      env.DB.prepare(
+        `UPDATE sheets
+            SET read_shares_ended = read_shares_ended + NOT EXISTS (SELECT 1 FROM sheet_shares WHERE sheet_id = ?1 AND mode = 'read'),
+                edit_shares_ended = edit_shares_ended + NOT EXISTS (SELECT 1 FROM sheet_shares WHERE sheet_id = ?1 AND mode = 'edit')
+          WHERE id = ?1 AND (SELECT changes()) = 1`,
+      ).bind(row.id),
+      env.DB.prepare(`DELETE FROM sheet_shares WHERE sheet_id = ?1 AND (SELECT changes()) = 1`).bind(row.id),
+    );
+  }
   statements.push(
     env.DB.prepare(
       `DELETE FROM ${referenceTable}
@@ -339,21 +356,6 @@ export async function applyDocumentUpdate(
             OR id IN (SELECT media_id FROM ${checkpoint} WHERE document_id = ?1))`,
     ).bind(row.id, nextRevision, update.mutationId, payloadHash),
   );
-
-  if (options.restoreMutationId) {
-    // Putting the sheet back ends sharing of both kinds. Of a kind that has no
-    // link just now, a request that was sent before may still be on its way:
-    // it is counted here, the others by the trigger `count_share_ends`.
-    statements.push(env.DB.prepare(
-      `UPDATE sheets
-          SET read_shares_ended = read_shares_ended + NOT EXISTS (SELECT 1 FROM sheet_shares WHERE sheet_id = ?1 AND mode = 'read'),
-              edit_shares_ended = edit_shares_ended + NOT EXISTS (SELECT 1 FROM sheet_shares WHERE sheet_id = ?1 AND mode = 'edit')
-        WHERE id = ?1 AND ${casGuard}`,
-    ).bind(row.id, nextRevision, update.mutationId, payloadHash));
-    statements.push(env.DB.prepare(
-      `DELETE FROM sheet_shares WHERE sheet_id = ?1 AND ${casGuard}`,
-    ).bind(row.id, nextRevision, update.mutationId, payloadHash));
-  }
 
   const results = await env.DB.batch(statements);
   const casChanges = results[0]?.meta.changes ?? 0;

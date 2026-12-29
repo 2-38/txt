@@ -9,7 +9,7 @@ import { SELF, createExecutionContext, env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 
 import { prepareShareURL } from "../../packages/protocol/src/sheet-share.ts";
-import { encodeBase64Url } from "../../apps/worker/src/document/store.ts";
+import { applyDocumentUpdate, encodeBase64Url, loadDocument, parseDocumentUpdate } from "../../apps/worker/src/document/store.ts";
 import { runMaintenance } from "../../apps/worker/src/maintenance.ts";
 import type { Env } from "../../apps/worker/src/types.ts";
 
@@ -990,6 +990,38 @@ describe("additional sheets and existing archive isolation", () => {
     await off("read");
     expect(await links()).toMatchObject({ modes: ["edit"], ended: { read: after.read + 1, edit: after.edit } });
     expect(await links(elsewhere)).toMatchObject({ ended: { read: 0, edit: 0 } });
+  });
+
+  it("spec: of two equal requests to put a sheet back, only the one that did it ends links", async () => {
+    const owner = await seedActiveAccount();
+    const headers = { ...webHeaders, cookie: owner.cookie };
+    const sheetId = crypto.randomUUID();
+    const url = `${BASE}/api/v1/sheets/${sheetId}`;
+    expect((await SELF.fetch(url, { method: "POST", headers, body: JSON.stringify(documentBody()) })).status).toBe(201);
+    const links = async () => (await (await SELF.fetch(`${url}/shares`, { headers })).json()) as { ids: string[]; ended: Record<"read" | "edit", number> };
+    const publish = async (mode: string, ended: number) => {
+      const { id, publicKey } = await prepareShareURL(BASE, new Uint8Array(32));
+      const etag = (await SELF.fetch(url, { headers })).headers.get("etag")!;
+      expect((await SELF.fetch(`${url}/shares/${mode}`, {
+        method: "PUT", headers: { ...headers, "if-match": etag }, body: JSON.stringify({ id, publicKey, replaces: null, ended }),
+      })).status).toBe(200);
+      return id;
+    };
+    await publish("edit", 0);
+    const { document } = await (await SELF.fetch(`${url}/recovery`, { headers })).json() as { document: { mutationId: string } };
+    // Both have read the sheet before either writes.
+    const row = (await loadDocument(TEST_ENV, owner.accountId, sheetId))!;
+    const parsed = await parseDocumentUpdate(new Request(url, { method: "PUT", headers, body: JSON.stringify(documentBody(1)) }), owner.accountId, sheetId);
+    const restore = () => applyDocumentUpdate(TEST_ENV, {
+      accountId: owner.accountId, documentId: sheetId, row, parsed, now: Date.now(), sheet: true, restoreMutationId: document.mutationId,
+    });
+    expect(await restore()).toMatchObject({ revision: 1 });
+    expect(await links()).toMatchObject({ ids: [], ended: { read: 1, edit: 1 } });
+    const made = [await publish("read", 1), await publish("edit", 1)].sort();
+    await expect(restore()).rejects.toMatchObject({ status: 412 });
+    const after = await links();
+    expect(after.ids.sort()).toEqual(made);
+    expect(after.ended).toEqual({ read: 1, edit: 1 });
   });
 
   it("spec: links and what can be put back stay as they were when their ends begin to be counted", async () => {
