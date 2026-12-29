@@ -248,12 +248,14 @@ export async function applyDocumentUpdate(
   const refCount = update.referencedMediaIds.length;
 
   // Diagnostic pre-check only. Atomicity does NOT depend on it: the CAS
-  // statement below re-verifies the reference set inside the transaction.
+  // statement below re-verifies the reference set inside the transaction, and
+  // triggers refuse what a deleted sheet has left behind.
   if (refCount > 0) {
     const pre = await env.DB.prepare(
       `SELECT COUNT(*) AS n FROM json_each(?1) j
         JOIN media m ON m.id = j.value
-       WHERE ${mediaScope("m", "?2")} AND m.account_id = ?3 AND m.state = 'ready'`,
+       WHERE ${mediaScope("m", "?2")} AND m.account_id = ?3 AND m.state = 'ready'
+         ${options.sheet ? "" : "AND NOT EXISTS (SELECT 1 FROM deleted_sheet_media WHERE media_id = m.id)"}`,
     )
       .bind(idsJson, row.id, options.accountId)
       .first<{ n: number }>();

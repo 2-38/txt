@@ -26,6 +26,8 @@ export class RemovalInDoubt extends LinkInDoubt<null> {
 }
 
 /**
+ * `removed`: the server says that it did it. `missing`: it only does not have
+ * the sheet, so the mark of the newest copy is kept (spec §10.4).
  * `changed`: it is no longer the version that was looked at. Nothing was
  * deleted, and a request for that version that is still on its way will not
  * delete anything either. `isAgain`: such a request was sent before, and
@@ -34,7 +36,7 @@ export class RemovalInDoubt extends LinkInDoubt<null> {
 export async function sendRemoval(
   id: string, send: () => Promise<unknown>, list: () => Promise<{ sheets: ReadonlyArray<{ id: string }> }>,
   { isAgain = false, wait = ARRIVES_MS } = {},
-): Promise<"removed" | "changed"> {
+): Promise<"removed" | "missing" | "changed"> {
   let isLost = true;
   try {
     await send();
@@ -55,7 +57,7 @@ export async function sendRemoval(
   } catch {
     throw new RemovalInDoubt();
   }
-  if (!sheets.some((sheet) => sheet.id === id)) return "removed";
+  if (!sheets.some((sheet) => sheet.id === id)) return "missing";
   // Still there. Only an answer tells that it stays.
   throw isLost || isAgain ? new RemovalInDoubt() : new Error(t("シートを削除できませんでした。もう一度お試しください。"));
 }

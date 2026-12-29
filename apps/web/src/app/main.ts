@@ -3584,10 +3584,10 @@ async function removeSheet(vault: UnlockedVault, id: string, etag: string, done:
           // It stays; but if it was put back elsewhere, its links are dead.
           if (ended === "changed") await linksThereAre(id).catch(() => undefined);
           return ended;
-        }, (ended) => ended === "removed");
+        }, (ended) => ended !== "changed");
         await whenOpen();
         isAwaited = awaited();
-        if (outcome === "removed") forgetMark(id, markStorage()); // its owner ended it
+        if (outcome === "removed") forgetMark(id, markStorage()); // its owner ended it, and the server confirmed that
         if (state.unlocked !== vault) return frame;
         if (outcome === "changed") {
           deletedHere.delete(id);

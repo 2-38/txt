@@ -492,9 +492,13 @@ export class SyncEngine {
     return this.baseEtag;
   }
 
-  /** Whether the page holds something that the server was not seen to hold. */
+  /**
+   * Whether the page holds something that the server was not seen to hold. While
+   * a save is unanswered the server may have that one: going back to the old
+   * base is a change as well (see `unconfirmed`).
+   */
   get isUnsent(): boolean {
-    return this.dirty && !normalizedEqual(this.callbacks.getDocument(), this.baseDocument);
+    return this.dirty && (this.unconfirmed.size > 0 || !normalizedEqual(this.callbacks.getDocument(), this.baseDocument));
   }
 
   /** Whether an attachment stands on the page that the server was not seen to have in the sheet. */

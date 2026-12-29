@@ -238,6 +238,47 @@ describe("deleting one extra sheet", () => {
     expect(await owner.used()).toEqual({ used_bytes: 2 * 256, reserved_bytes: 0 });
   });
 
+  it("spec: its attachments never become those of main or of a backup, whatever is asked for", async () => {
+    const owner = await account();
+    const [id, other] = [await owner.sheet(), await owner.sheet()];
+    const [ready, late, own] = [await owner.upload(id), await owner.begin(id), await owner.upload()];
+    await owner.save(`/sheets/${id}`, 1, [ready]);
+    const stale = await owner.etagOf("/document");
+    expect((await owner.remove(id)).status).toBe(200);
+    await owner.finish(late);
+    for (const media of [ready, late]) {
+      const since = (await mediaRow(media))!.unreferenced_at;
+      expect(since).toBeGreaterThan(0);
+      const put = (path: string, etag: string) => owner.call("PUT", path, body(1, [media]), { "if-match": etag });
+      expect((await put("/document", stale)).status).toBe(422);
+      expect((await put(`/sheets/${other}`, await owner.etagOf(`/sheets/${other}`))).status).toBe(422);
+      const archiveId = crypto.randomUUID();
+      expect((await owner.call("POST", "/archives", {
+        archiveId, formatVersion: 1, keyVersion: 1, sourceRevision: 0,
+        metaNonce: random64(12), metaCiphertext: random64(64), bodyNonce: random64(12), bodyCiphertext: random64(128),
+        referencedMediaIds: [media],
+        nextDocument: { mutationId: crypto.randomUUID(), encryptedRevision: 1, nonce: random64(12), ciphertext: random64(64) },
+      }, { "if-match": stale })).status).toBe(422);
+      expect(await count("document_archives", "id", archiveId)).toBe(0);
+      // A Worker of the version before does not look: D1 refuses.
+      const main = (await DB.prepare("SELECT id FROM documents WHERE account_id = ?1").bind(owner.accountId).first<{ id: string }>())!.id;
+      await expect(DB.prepare("INSERT INTO document_media (document_id, media_id) VALUES (?1, ?2)").bind(main, media).run()).rejects.toThrow("deleted sheet");
+      await expect(DB.prepare("INSERT OR IGNORE INTO archive_media (archive_id, document_id, media_id) VALUES (?1, ?2, ?3)").bind(archiveId, main, media).run()).rejects.toThrow("deleted sheet");
+      expect((await owner.call("GET", `/media/${media}/cipher`)).status).toBe(404);
+      expect((await mediaRow(media))!.unreferenced_at).toBe(since);
+    }
+    expect(await owner.etagOf("/document")).toBe(stale);
+    await owner.save("/document", 1, [own]); // what is main's own stays welcome
+
+    await DB.prepare("UPDATE media SET unreferenced_at = 1 WHERE unreferenced_at IS NOT NULL").run();
+    await runMaintenance(ENV);
+    for (const media of [ready, late]) {
+      expect(await mediaRow(media)).toBeNull();
+      expect(await count("deleted_sheet_media", "media_id", media)).toBe(0);
+    }
+    expect(await owner.used()).toEqual({ used_bytes: 256, reserved_bytes: 0 });
+  });
+
   it("spec: an upload that is under way neither keeps the sheet nor leaks its place", async () => {
     const owner = await account();
     const id = await owner.sheet();
@@ -461,7 +502,8 @@ describe("links that are counted when they end, and sheets that stay deleted", (
     const schema = async () => (await DB.prepare("SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE '%d1_%' AND name NOT LIKE '%_cf_%' ORDER BY name").all<{ type: string; name: string; sql: string }>()).results;
     const now = await schema();
     // As it was before the two.
-    await run(["DROP TRIGGER deleted_sheet_stays_deleted", "DROP TABLE deleted_sheets", "DROP TRIGGER count_share_ends",
+    await run(["DROP TRIGGER deleted_sheet_stays_deleted", "DROP TABLE deleted_sheets",
+      "DROP TRIGGER deleted_sheet_media_not_in_main", "DROP TRIGGER deleted_sheet_media_not_in_archive", "DROP TABLE deleted_sheet_media", "DROP TRIGGER count_share_ends",
       "ALTER TABLE sheets DROP COLUMN read_shares_ended", "ALTER TABLE sheets DROP COLUMN edit_shares_ended"]);
     const owner = await account();
     const [id, other] = [await owner.sheet(), await owner.sheet()];
@@ -484,6 +526,7 @@ describe("links that are counted when they end, and sheets that stay deleted", (
     }
     expect((await schema()).map(({ name }) => name)).toEqual(now.map(({ name }) => name));
     expect(await rows("deleted_sheets")).toEqual([]);
+    expect((await DB.prepare("SELECT * FROM deleted_sheet_media").all()).results).toEqual([]);
     expect(await asGuest(link.url)).toBe(200);
     // And both do what they are for.
     expect((await owner.call("DELETE", `/sheets/${id}/shares/read`)).status).toBe(200);

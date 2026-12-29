@@ -327,6 +327,35 @@ test("spec: words that another tab could not send outlive the sheet, and are off
   await expect(question(other)).toHaveCount(0);
 });
 
+test("spec: words taken back while their save was unanswered outlive the sheet as well", async ({ page }) => {
+  await register(page);
+  await write(page, "メインの文");
+  const id = await newSheet(page, "残したい行");
+  let lose = (): void => undefined;
+  let isStored = false;
+  await page.route(ONE_SHEET, async (route) => {
+    if (route.request().method() !== "PUT" || isStored) return route.fallback();
+    await route.fetch();
+    isStored = true;
+    await new Promise<void>((resolve) => { lose = resolve; });
+    await route.abort("connectionreset");
+  });
+  await editor(page).fill("書きかえた行");
+  await expect.poll(() => isStored).toBe(true);
+  await editor(page).fill("残したい行");
+  expect(await page.evaluate(async (sheet) => {
+    const etag = (await fetch(`/api/v1/sheets/${sheet}`)).headers.get("etag")!;
+    return (await fetch(`/api/v1/sheets/${sheet}`, { method: "DELETE", headers: { "x-txt-request": "1", "if-match": etag } })).status;
+  }, id)).toBe(200);
+  lose();
+  await expect(question(page)).toContainText("未同期の入力が残っています", { timeout: 20_000 });
+  await expect(question(page)).toContainText("残したい行");
+  await page.waitForTimeout(500);
+  await question(page).getByRole("button", { name: "追加シートとして取り込む" }).click();
+  await expect(editor(page)).toContainText("残したい行");
+  await expect.poll(() => serverSheets(page)).toHaveLength(1);
+});
+
 test("spec: words of a closed tab are found after their sheet was deleted elsewhere", async ({ page, context }) => {
   await register(page);
   const id = await newSheet(page, "出先のメモ");
@@ -355,7 +384,7 @@ test("spec: words of a closed tab are found after their sheet was deleted elsewh
 
 test("spec: a lost answer is cleared up with the list, and never told as something it was not", async ({ page }) => {
   await register(page);
-  await newSheet(page, "一枚目");
+  const first = await newSheet(page, "一枚目");
   const second = await newSheet(page, "二枚目");
   await selectSheet(page, "メイン");
   let mode: "refuse" | "swallow" | "old" | "pass" = "refuse";
@@ -390,6 +419,8 @@ test("spec: a lost answer is cleared up with the list, and never told as somethi
   await button(page, "再試行").click();
   await expect(tray(page).locator(".tray-say")).toHaveText("「一枚目」を削除しました。");
   expect(await serverSheets(page)).toEqual([second]);
+  // No answer said so, only the list does: the newest copy stays known (spec §10.4).
+  expect(await markOf(page, first)).not.toBeNull();
 });
 
 test("spec: a deletion that nobody answered is in doubt until it arrives, and going back does not look like calling it back", async ({ page }) => {

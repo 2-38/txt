@@ -251,8 +251,10 @@ routes.delete("/sheets/:id", async (c) => {
     statement(`DELETE FROM sheet_recovery_media WHERE document_id = ?1 AND ${seen}`),
     // The rows of the attachments outlive the sheet, which would take them
     // along: only they lead to the objects in R2 and to the quota they use.
-    // Without a sheet they belong to no document, and the usual collection
-    // ends them after its grace period (spec §11.8).
+    // Without a sheet they belong to no document, not to main either (triggers
+    // deleted_sheet_media_*), and the usual collection ends them after its
+    // grace period (spec §11.8).
+    statement(`INSERT INTO deleted_sheet_media (media_id) SELECT id FROM media WHERE sheet_id = ?1 AND ${seen}`),
     statement(
       `UPDATE media
           SET sheet_id = NULL,

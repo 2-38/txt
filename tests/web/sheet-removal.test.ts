@@ -20,9 +20,9 @@ describe("sending the deletion of a sheet", () => {
   it.each([
     ["answered", async () => ({ ok: true }), lost, "removed"],
     ["the sheet has changed since", refused(412), lost, "changed"],
-    ["deleted before, here or elsewhere", refused(404), listOf("b"), "removed"],
-    ["the answer was lost after it was done", lost, listOf("b"), "removed"],
-    ["the server failed after it was done", refused(503), listOf(), "removed"],
+    ["deleted before, here or elsewhere", refused(404), listOf("b"), "missing"],
+    ["the answer was lost after it was done", lost, listOf("b"), "missing"],
+    ["the server failed after it was done", refused(503), listOf(), "missing"],
   ] as const)("spec: %s", async (_, send, list, outcome) => {
     expect(await sendRemoval("a", send, list, { wait: 0 })).toBe(outcome);
   });
@@ -45,7 +45,7 @@ describe("sending the deletion of a sheet", () => {
 
   it("spec: a changed sheet settles it: a late request for the old version does nothing either", async () => {
     expect(await sendRemoval("a", refused(412), listOf("a"), { isAgain: true, wait: 0 })).toBe("changed");
-    expect(await sendRemoval("a", refused(404), listOf("b"), { isAgain: true, wait: 0 })).toBe("removed");
+    expect(await sendRemoval("a", refused(404), listOf("b"), { isAgain: true, wait: 0 })).toBe("missing");
   });
 
   it("spec: a clear refusal is passed on, and nobody is asked", async () => {
@@ -119,6 +119,23 @@ describe("the open sheet was deleted elsewhere", () => {
     expect(gone).toHaveBeenCalled();
     expect(engine.isUnsent).toBe(true);
     expect(states).not.toContain("offline");
+    engine.stop();
+  });
+
+  it("spec: words that were taken back while their save is unanswered count as unsent, too", async () => {
+    const { engine, page, put } = open(SHEET);
+    let lose = (): void => undefined;
+    put.mockImplementation(() => new Promise((_, reject) => { lose = () => reject(new TypeError("Failed to fetch")); }));
+    page.text = "sent, and perhaps stored";
+    engine.noteCommittedChange();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(put).toHaveBeenCalledTimes(1);
+    page.text = "synced";
+    engine.noteCommittedChange();
+    expect(engine.isUnsent).toBe(true);
+    lose();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(engine.isUnsent).toBe(true);
     engine.stop();
   });
 
