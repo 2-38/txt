@@ -11,7 +11,7 @@ import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 
 import { createSheetLink } from "../../packages/protocol/src/sheet-link.ts";
-import { installVirtualAuthenticator } from "./helpers/authenticator.ts";
+import { installVirtualAuthenticator, listCredentials } from "./helpers/authenticator.ts";
 import { registerViaOnboarding } from "./helpers/onboarding.ts";
 import { addSheet, openAccount, openMore, openSheets, row } from "./helpers/tray.ts";
 
@@ -526,6 +526,326 @@ test.describe("nothing written is lost at the door", () => {
     await choose(page, "ログアウト");
     await expect(gateButton(page, "パスキーで開く")).toBeVisible();
     await expect(gateButton(page, "もう一度ログアウト")).toHaveCount(0);
+  });
+
+  /** The answer to a logout waits until it is let through, or fails. */
+  async function holdLogout(page: Page): Promise<{ sent: Promise<unknown>; end: (how: "fail" | "arrive") => Promise<void> }> {
+    let decide!: (how: "fail" | "arrive") => void;
+    const decision = new Promise<"fail" | "arrive">((resolve) => { decide = resolve; });
+    let ended!: () => void;
+    const done = new Promise<void>((resolve) => { ended = resolve; });
+    const sent = page.waitForRequest((request) => request.method() === "DELETE" && request.url().endsWith("/session"));
+    await page.route("**/api/v1/session", async (route) => {
+      if (route.request().method() !== "DELETE") return route.fallback();
+      await (await decision === "fail" ? route.abort() : route.continue());
+      ended();
+    });
+    return { sent, end: async (how) => { decide(how); await done; } };
+  }
+  const inDoubt = (page: Page) => expect(page.locator("#gate-title")).toHaveText("ログアウトを確認できませんでした。");
+
+  test("spec: that a logout is not confirmed stays said when the passkey is cancelled or the recovery key is wrong", async ({ page }) => {
+    await register(page);
+    await write(page, "書いてすぐ終了する");
+    const logout = await holdLogout(page);
+    await choose(page, "ログアウト");
+    await logout.sent;
+    await logout.end("fail");
+    await inDoubt(page);
+    await refusePasskeys(page, "get", "NotAllowedError");
+    await gateButton(page, "パスキーで開く").click();
+    await expect(status(page)).toHaveText(/./);
+    await expect(page.locator("#gate")).not.toHaveClass(/is-waiting/);
+    await inDoubt(page);
+    await page.locator("#gate-details summary").click();
+    await page.locator("#recovery-input").fill("not a recovery key");
+    await page.locator("#recovery-submit").click();
+    await expect(status(page)).toHaveAttribute("data-state", "error");
+    await inDoubt(page);
+    await page.unroute("**/api/v1/session");
+    await gateButton(page, "もう一度ログアウト").click();
+    await expect(gateButton(page, "もう一度ログアウト")).toHaveCount(0);
+    expect(await page.evaluate(async () => (await fetch("/api/v1/session")).status)).toBe(401);
+  });
+
+  test("spec: a passkey that is just being asked for is not interrupted, and what is not confirmed is told when it is cancelled", async ({ page }) => {
+    await register(page);
+    await write(page, "書いてすぐ終了する");
+    const logout = await holdLogout(page);
+    await choose(page, "ログアウト");
+    await logout.sent;
+    await choose(page, "今すぐロック");
+    const cancel = await refusePasskeysLater(page, "get", "NotAllowedError");
+    await gateButton(page, "パスキーで開く").click();
+    await expect(status(page)).toHaveText("パスキーを確認しています……");
+    await logout.end("fail");
+    await page.waitForTimeout(500);
+    await expect(status(page)).toHaveText("パスキーを確認しています……");
+    await expect(page.locator("#gate-title")).toHaveText("ロックしました。");
+    await cancel();
+    await inDoubt(page);
+    await expect(gateButton(page, "もう一度ログアウト")).toBeEnabled();
+  });
+
+  for (const how of ["fail", "arrive"] as const) {
+    test(`spec: what is written while a logout is on its way is kept, a conversion included (${how})`, async ({ page }) => {
+      await register(page);
+      await write(page, "同期できた行");
+      await synced(page);
+      const logout = await holdLogout(page);
+      await choose(page, "ログアウト");
+      await logout.sent;
+      await page.route("**/api/v1/document", (route) => route.request().method() === "PUT" ? route.abort("internetdisconnected") : route.continue());
+      await write(page, "・待つ間の行");
+      const ime = await page.context().newCDPSession(page);
+      await ime.send("Input.imeSetComposition", { text: "へんかん", selectionStart: 4, selectionEnd: 4 });
+      await logout.end(how);
+      await page.waitForTimeout(800);
+      await expect(page.locator("#gate")).toBeHidden(); // not in the middle of a word
+      await ime.send("Input.insertText", { text: "変換" });
+      if (how === "fail") await inDoubt(page);
+      await expect(gateButton(page, "パスキーで開く")).toBeVisible();
+      await expect(editor(page)).toHaveCount(how === "fail" ? 1 : 0);
+      await page.unroute("**/api/v1/document");
+      await gateButton(page, "パスキーで開く").click();
+      await page.getByRole("button", { name: "採用する" }).click();
+      await expect(editor(page)).toHaveText("同期できた行・待つ間の行変換");
+    });
+  }
+
+  test("spec: what is written while the last text is being stored does not keep a logged-out page open", async ({ page }) => {
+    await register(page);
+    await write(page, "同期できた行");
+    await synced(page);
+    const logout = await holdLogout(page);
+    await choose(page, "ログアウト");
+    await logout.sent;
+    await write(page, "・待つ間の行");
+    const ime = await page.context().newCDPSession(page);
+    await ime.send("Input.imeSetComposition", { text: "へんかん", selectionStart: 4, selectionEnd: 4 });
+    await logout.end("arrive");
+    await page.waitForTimeout(500);
+    // The next write to the device is overtaken by one more word.
+    await page.evaluate(() => {
+      const put = IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put = function (...given) {
+        IDBObjectStore.prototype.put = put;
+        document.execCommand("insertText", false, "・保存中の行");
+        return put.apply(this, given);
+      };
+    });
+    await ime.send("Input.insertText", { text: "変換" });
+    await expect(gateButton(page, "パスキーで開く")).toBeVisible();
+    await gateButton(page, "パスキーで開く").click();
+    await page.getByRole("button", { name: "採用する" }).click();
+    await expect(editor(page)).toHaveText("同期できた行・待つ間の行変換・保存中の行");
+  });
+
+  /** Nothing written from now on reaches the server or fits on the device, until `makeRoom`. */
+  async function keepNothing(page: Page): Promise<void> {
+    await page.route("**/api/v1/document", (route) => route.request().method() === "PUT" ? route.abort("internetdisconnected") : route.fallback());
+    await page.evaluate(() => {
+      const put = IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put = () => { throw new DOMException("no room left", "QuotaExceededError"); };
+      Object.assign(window, { makeRoom: () => { IDBObjectStore.prototype.put = put; } });
+    });
+  }
+  const makeRoom = (page: Page) => page.evaluate(() => (window as unknown as { makeRoom: () => void }).makeRoom());
+  const question = (page: Page) => page.locator("dialog[open]");
+  const ON_SCREEN = "同期できた行・画面にしかない行";
+
+  const ANSWERS = {
+    lost: "ログアウトを確認できませんでした。",
+    broken: "ログアウトを確認できませんでした。",
+    silent: "ログアウトを確認できませんでした。",
+    done: "ログアウトしましたが、このページは開いたままです",
+  };
+  for (const [how, title] of Object.entries(ANSWERS)) {
+    test(`spec: text that is only on the screen stays there whatever comes of a logout, and is told (${how})`, async ({ page }) => {
+      if (how === "silent") test.setTimeout(90_000);
+      await register(page);
+      await write(page, "同期できた行");
+      await synced(page);
+      let answer!: () => void;
+      const held = new Promise<void>((resolve) => { answer = resolve; });
+      const sent = page.waitForRequest((request) => request.method() === "DELETE" && request.url().endsWith("/session"));
+      await page.route("**/api/v1/session", async (route) => {
+        if (route.request().method() !== "DELETE") return route.fallback();
+        await held;
+        if (how === "lost") return route.abort("internetdisconnected");
+        if (how === "broken") return route.fulfill({ status: 503, json: { error: { code: "DOWN", message: "down" } } });
+        if (how === "done") return route.continue();
+      });
+      await choose(page, "ログアウト");
+      await sent;
+      await keepNothing(page);
+      await write(page, "・画面にしかない行");
+      answer();
+      await expect(question(page)).toContainText(title, { timeout: 45_000 });
+      await expect(question(page)).toContainText("この文は消えます");
+      await expect(page.locator("#gate")).toBeHidden();
+      await question(page).getByRole("button", { name: "ページに戻る" }).click();
+      await expect(editor(page)).toHaveText(ON_SCREEN);
+
+      // Room again: the same logout ends it, and the text is there at the next visit.
+      await makeRoom(page);
+      await page.unroute("**/api/v1/session");
+      await choose(page, "ログアウト");
+      await expect(gateButton(page, "パスキーで開く")).toBeVisible({ timeout: 10_000 });
+      await expect(gateButton(page, "もう一度ログアウト")).toHaveCount(0);
+      await page.unroute("**/api/v1/document");
+      await gateButton(page, "パスキーで開く").click();
+      await page.getByRole("button", { name: "採用する" }).click();
+      await expect(editor(page)).toHaveText(ON_SCREEN);
+    });
+  }
+
+  for (const answer of ["ロックしない", "消してロックする"]) {
+    test(`spec: a logout that fails leaves the question of a lock to its owner (${answer})`, async ({ page }) => {
+      await register(page);
+      await write(page, "同期できた行");
+      await synced(page);
+      const logout = await holdLogout(page);
+      await choose(page, "ログアウト");
+      await logout.sent;
+      await keepNothing(page);
+      await write(page, "・画面にしかない行");
+      await choose(page, "今すぐロック");
+      await expect(question(page)).toContainText("まだ保存できていない文があります", { timeout: 10_000 });
+      await logout.end("fail");
+      await page.waitForTimeout(800);
+      await expect(question(page)).toContainText("まだ保存できていない文があります");
+      await question(page).getByRole("button", { name: answer }).click();
+      if (answer === "消してロックする") {
+        await inDoubt(page);
+        await expect(gateButton(page, "もう一度ログアウト")).toBeVisible();
+        return;
+      }
+      await expect(question(page)).toContainText("ログアウトを確認できませんでした。");
+      await question(page).getByRole("button", { name: "ページに戻る" }).click();
+      await expect(editor(page)).toHaveText(ON_SCREEN);
+      // Locked later on, the entrance still says so.
+      await makeRoom(page);
+      await choose(page, "今すぐロック");
+      await inDoubt(page);
+      await page.unroute("**/api/v1/document");
+      await gateButton(page, "パスキーで開く").click();
+      await page.getByRole("button", { name: "採用する" }).click();
+      await expect(editor(page)).toHaveText(ON_SCREEN);
+    });
+  }
+
+  test("spec: that a logout is not confirmed stays said on another sheet of the same visit, and ends with that visit", async ({ page }) => {
+    await register(page);
+    await write(page, "同期できた行");
+    await synced(page);
+    const logout = await holdLogout(page);
+    await choose(page, "ログアウト");
+    await logout.sent;
+    await keepNothing(page);
+    await write(page, "・画面にしかない行");
+    await logout.end("fail");
+    await question(page).getByRole("button", { name: "ページに戻る" }).click();
+    await makeRoom(page);
+    await page.unroute("**/api/v1/document");
+    await addSheet(page);
+    await expect(editor(page)).toHaveText("");
+    await choose(page, "今すぐロック");
+    await inDoubt(page);
+    // A new visit has nothing to do with it.
+    await gateButton(page, "パスキーで開く").click();
+    await expect(editor(page)).toHaveText(ON_SCREEN);
+    await choose(page, "今すぐロック");
+    await expect(page.locator("#gate-title")).toHaveText("ロックしました。");
+    await expect(gateButton(page, "もう一度ログアウト")).toHaveCount(0);
+  });
+
+  test("spec: a page that is opened again before the logout was sent is not logged out", async ({ page }) => {
+    await register(page);
+    await write(page, "同期できた行");
+    await synced(page);
+    let isSent = false;
+    page.on("request", (request) => { isSent ||= request.method() === "DELETE" && request.url().endsWith("/session"); });
+    // The last line gets no answer, and the logout waits for it.
+    await page.route("**/api/v1/document", (route) => route.request().method() === "PUT" ? undefined : route.fallback());
+    await write(page, "・送っている途中の行");
+    await choose(page, "ログアウト");
+    await choose(page, "今すぐロック");
+    await gateButton(page, "パスキーで開く").click();
+    await page.getByRole("button", { name: "採用する" }).click();
+    await page.waitForTimeout(5000);
+    expect(isSent).toBe(false);
+    await expect(page.locator("#gate")).toBeHidden();
+    await expect(editor(page)).toHaveText("同期できた行・送っている途中の行");
+    expect(await page.evaluate(async () => (await fetch("/api/v1/session")).status)).toBe(200);
+  });
+
+  test("spec: a logout that fails leaves the visit of another account alone", async ({ page, context }) => {
+    await register(page);
+    await write(page, "もう一人の本文");
+    await synced(page);
+    const { client, authenticatorId } = await installVirtualAuthenticator(page);
+    const [other] = await listCredentials(client, authenticatorId);
+    await context.clearCookies();
+    await client.send("Storage.clearDataForOrigin", { origin: new URL(page.url()).origin, storageTypes: "indexeddb,local_storage" });
+    await register(page);
+    await write(page, "はじめの人の本文");
+    await synced(page);
+    const logout = await holdLogout(page);
+    await choose(page, "ログアウト");
+    await logout.sent;
+    await choose(page, "今すぐロック");
+    await expect(page.locator("#gate-title")).toHaveText("ロックしました。");
+    await context.clearCookies();
+    for (const { credentialId } of await listCredentials(client, authenticatorId)) {
+      if (credentialId !== other!.credentialId) await client.send("WebAuthn.removeCredential", { authenticatorId, credentialId });
+    }
+    await gateButton(page, "パスキーで開く").click();
+    await expect(editor(page)).toHaveText("もう一人の本文");
+    await logout.end("fail");
+    await page.waitForTimeout(500);
+    await expect(page.locator("#gate")).toBeHidden();
+    await expect(editor(page)).toHaveText("もう一人の本文");
+    expect(await page.evaluate(async () => (await fetch("/api/v1/session")).status)).toBe(200);
+  });
+
+  test("spec: a page that is locked while a logout is on its way still says that it was not confirmed, and one opened again stays open", async ({ page }) => {
+    await register(page);
+    await write(page, "書いてすぐ終了する");
+    await synced(page);
+    for (const isOpenedAgain of [false, true]) {
+      let fail!: () => void;
+      const held = new Promise<void>((resolve) => { fail = resolve; });
+      let failed!: () => void;
+      const done = new Promise<void>((resolve) => { failed = resolve; });
+      const sent = page.waitForRequest((request) => request.method() === "DELETE" && request.url().endsWith("/session"));
+      await page.route("**/api/v1/session", async (route) => {
+        if (route.request().method() !== "DELETE") return route.fallback();
+        await held;
+        await route.abort();
+        failed();
+      });
+      await choose(page, "ログアウト");
+      await sent;
+      await choose(page, "今すぐロック");
+      await expect(page.locator("#gate-title")).toHaveText("ロックしました。");
+      if (isOpenedAgain) {
+        await gateButton(page, "パスキーで開く").click();
+        await expect(editor(page)).toHaveText("書いてすぐ終了する");
+      }
+      fail();
+      await done;
+      if (isOpenedAgain) {
+        await page.waitForTimeout(500);
+        await expect(page.locator("#gate")).toBeHidden();
+        await expect(editor(page)).toHaveText("書いてすぐ終了する");
+      } else {
+        await expect(page.locator("#gate-title")).toHaveText("ログアウトを確認できませんでした。");
+        await gateButton(page, "パスキーで開く").click();
+        await expect(editor(page)).toHaveText("書いてすぐ終了する");
+      }
+      await page.unroute("**/api/v1/session");
+    }
   });
 
   test("spec: a lock asks before it takes away text that is nowhere else", async ({ page }) => {

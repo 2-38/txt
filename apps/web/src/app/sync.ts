@@ -221,7 +221,7 @@ export class SyncEngine {
       getDocument: () => this.heldDocument ?? this.onPage(),
       onState: (state, detail) => {
         this.told = { state, detail };
-        const refused = this.drafts.refused || this.words?.refused === true;
+        const { refused } = this;
         // The sheet is in sync; the words on the page are on this device only.
         if ((state === "idle" || state === "saved") && this.holdsWords()) [state, detail] = ["local-only", undefined];
         if (this.rollbackRefused) report("decrypt-failed", refused ? unstoredNotice(ROLLBACK_NOTICE()) : ROLLBACK_NOTICE());
@@ -286,6 +286,11 @@ export class SyncEngine {
     window.removeEventListener("pagehide", this.onPageHide);
     this.channel?.close();
     this.channel = null;
+  }
+
+  /** The device did not take the text the last time: it may be on the screen only. */
+  get refused(): boolean {
+    return this.drafts.refused || this.words?.refused === true;
   }
 
   /**

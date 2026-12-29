@@ -1318,6 +1318,7 @@ async function startSession(
   state.sheetId = sheetId;
   state.guest = guest;
   state.unlocked = vault;
+  if (logoutInDoubt !== vault) logoutInDoubt = null; // another sheet of the same visit changes nothing
   state.bridge = bridge;
   state.document = document;
   // Streamed media waits for the Service Worker by itself (`mediaReady`);
@@ -1769,12 +1770,12 @@ function releaseSession(): void {
   state.editor?.replaceDocument({ schemaVersion: 1, blocks: [{ id: crypto.randomUUID(), type: "text", text: "" }], media: {} });
 }
 
-/** Locks the page; `title` says what happened, the words below it how to go on (`gate`: other ones). */
-function lockVault(title: string, gate?: () => void): void {
+/** Locks the page; `title` says what happened, the words below it how to go on. */
+function lockVault(title: string): void {
   if (!state.unlocked) return;
   if (state.editor && !state.editor.isSafePoint()) {
     // Never force-commit marked text on lock; retry shortly instead (§9.6).
-    window.setTimeout(() => lockVault(title, gate), 1500);
+    window.setTimeout(() => lockVault(title), 1500);
     return;
   }
   dismissCoach?.();
@@ -1788,8 +1789,8 @@ function lockVault(title: string, gate?: () => void): void {
     if (generation === state.sessionGeneration) releaseTab();
   });
   releaseSession();
-  if (gate) {
-    gate();
+  if (logoutInDoubt) {
+    showLogoutInDoubt();
     return;
   }
   showGate({
@@ -1854,11 +1855,13 @@ async function unlockFlow(): Promise<void> {
     if (session?.scope === "active" || session?.scope === "pending") {
       vault = await unlockExisting({ accountId: session.accountId, keyVersion: 1 });
     } else {
+      logoutInDoubt = null;
       vault = await loginAndUnlock();
     }
     await startSession(vault);
   } catch (error) {
-    reportAuthError(error);
+    if (logoutInDoubt && !(error instanceof AppFileError)) showLogoutInDoubt(errorText(error));
+    else reportAuthError(error);
   }
 }
 
@@ -1930,6 +1933,7 @@ async function signInAgain(): Promise<void> {
     toast(t("操作を完了できませんでした。"));
     return;
   }
+  logoutInDoubt = null; // the server says that it is over
   lockVault(t("再ログインが必要です。"));
   await loginFlow(sheetId);
 }
@@ -2099,6 +2103,7 @@ async function recoveryFlow(): Promise<void> {
     toast(t("復旧が完了しました。"));
   } catch (error) {
     if (error instanceof AppFileError) return; // the gate says so already
+    if (logoutInDoubt) showLogoutInDoubt();
     elements.gateFootnote.textContent = errorText(error);
     elements.gateFootnote.dataset.state = "error";
     elements.gateFootnote.scrollIntoView({ block: "nearest" });
@@ -3398,8 +3403,10 @@ async function isLoggedOut(): Promise<boolean> {
   }
 }
 
-/** The page is locked by now. What was not sent is on this device, encrypted, as after any lock. */
-function showLogoutInDoubt(): void {
+/** The visit that was to end with a logout, of which the server has not said that it is done. Until the next visit the entrance goes on saying so. */
+let logoutInDoubt: UnlockedVault | null = null;
+
+function showLogoutInDoubt(note = ""): void {
   showGate({
     title: t("ログアウトを確認できませんでした。"),
     body: t("このページは閉じましたが、サーバーではまだログインしたままかもしれません。通信を確認して、もう一度お試しください。"),
@@ -3414,13 +3421,53 @@ function showLogoutInDoubt(): void {
       },
       { label: t("パスキーで開く"), primary: false, onClick: () => void unlockFlow() },
     ],
+    footnote: note,
     error: true,
+    showRecovery: true,
+  });
+}
+
+/** Someone at the entrance is just opening the page again, and is not interrupted. */
+function isOpeningAgain(): boolean {
+  return !state.unlocked && (elements.gate.classList.contains("is-waiting") || elements.recoverySubmit.disabled);
+}
+
+/**
+ * Whether the page of `vault` can close without taking text away: all that is
+ * on it by now is on this device, or it is closed already. A conversion, a
+ * sheet that is coming up and a question that is open are waited for, and what
+ * is written meanwhile counts as well. Nothing comes between the answer and
+ * what the caller does next, as long as that is not put off.
+ */
+async function isTextKept(vault: UnlockedVault): Promise<boolean> {
+  const isBusy = (): boolean => state.switchingSheet === true ||
+    (state.unlocked === vault && !(dialogQueue.isIdle && (state.editor?.isSafePoint() ?? true)));
+  for (;;) {
+    while (isBusy()) await pause(50);
+    const { sync } = state;
+    if (state.unlocked !== vault || !sync) return true;
+    const isStored = await sync.persistDraftNow();
+    // Otherwise it is about another page or older words: once more.
+    if (!isBusy() && state.unlocked === vault && state.sync === sync && (isStored || sync.refused)) return isStored;
+  }
+}
+
+/** The text is on this screen only, so the page stays open after a logout: what became of that, and what to do. */
+async function tellPageStays(isOver: boolean): Promise<void> {
+  await showDialog({
+    title: isOver ? t("ログアウトしましたが、このページは開いたままです") : t("ログアウトを確認できませんでした。"),
+    body: isOver
+      ? t("送信も、この端末への保存もできなかった文があります。ページを閉じると、この文は消えます。端末に保存できるようになったら、もう一度ログアウトしてください。")
+      : t("送信も、この端末への保存もできなかった文があるため、このページは開いたままです。閉じると、この文は消えます。サーバーではまだログインしたままかもしれません。保存できるようになったら、もう一度ログアウトしてください。"),
+    actions: [{ label: t("ページに戻る"), value: "back" }],
+    unasked: true,
   });
 }
 
 async function endSession(): Promise<void> {
-  if (!state.unlocked) return;
-  const { accountId } = state.unlocked;
+  const { unlocked: vault } = state;
+  if (!vault) return;
+  const { accountId } = vault;
   // The device forgets the key before anything that takes time: a page
   // closed in the middle must not open again without the passkey (spec §6.4).
   await forgetKeptVaultKey(accountId).catch(() => undefined);
@@ -3435,17 +3482,39 @@ async function endSession(): Promise<void> {
   // next sign-in (spec §6.4); the sync engine drops the draft of a save
   // that went through.
   await sendWhatIsLeft();
-  await dialogQueue.whenIdle();
-  if (!(await state.sync?.persistDraftNow() ?? true)) {
+  if (!await isTextKept(vault)) {
     // Neither sent nor stored: the only copy is on this screen, and it stays
     // there. The device has forgotten the key all the same.
     toast(t("操作を完了できませんでした。"));
     return;
   }
+  // Locked and opened again since: that visit is not the one that was to end.
+  const isAnotherVisit = (): boolean => state.unlocked !== null && state.unlocked !== vault;
+  if (isAnotherVisit()) return;
+  if (isOpeningAgain()) {
+    logoutInDoubt = vault; // not sent; told if the page does not open after all
+    return;
+  }
   const isOver = await isLoggedOut();
+  if (isAnotherVisit()) return;
   await forgetKeptVaultKey(accountId).catch(() => undefined); // kept again in the meantime
+  // The page could be used while the answer was on its way. What was written
+  // is sent, if that still works, or stored; what is neither stays on the screen.
+  let isKept = await isTextKept(vault);
+  if (!isKept && !isOver) {
+    await sendWhatIsLeft();
+    isKept = await isTextKept(vault);
+  }
+  if (isAnotherVisit()) return;
+  logoutInDoubt = isOver ? null : vault;
+  if (!isKept) {
+    await tellPageStays(isOver);
+    return;
+  }
+  if (isOpeningAgain()) return;
   if (!isOver) {
-    lockVault("", showLogoutInDoubt);
+    if (state.unlocked) lockVault("");
+    else showLogoutInDoubt();
     return;
   }
   forgetSheetNames();

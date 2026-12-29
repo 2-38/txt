@@ -222,6 +222,12 @@ const EN: Record<string, string> = {
   "このページは閉じましたが、サーバーではまだログインしたままかもしれません。通信を確認して、もう一度お試しください。":
     "This page is locked, but the server may still count you as logged in. Check your connection and try again.",
   もう一度ログアウト: "Log out again",
+  "ログアウトしましたが、このページは開いたままです": "You're logged out, but this page is still open",
+  "送信も、この端末への保存もできなかった文があります。ページを閉じると、この文は消えます。端末に保存できるようになったら、もう一度ログアウトしてください。":
+    "Some text couldn't be sent or kept on this device. If you close the page, that text is lost. Once this device can keep it, log out again.",
+  "送信も、この端末への保存もできなかった文があるため、このページは開いたままです。閉じると、この文は消えます。サーバーではまだログインしたままかもしれません。保存できるようになったら、もう一度ログアウトしてください。":
+    "This page is still open because some text couldn't be sent or kept on this device. If you close it, that text is lost. The server may still count you as logged in. Once the text can be saved, log out again.",
+  ページに戻る: "Back to the page",
   パスキーとログイン状況: "Passkeys and logins",
   パスキー: "Passkeys",
   "パスキー {number}": "Passkey {number}",
