@@ -431,6 +431,32 @@ test("spec: a link is not shown while the request that turns it off may still ar
   await expect(row(page, "閲覧用リンクを無効にする")).toHaveCount(0);
 });
 
+test("spec: a link that was ended elsewhere is not shown, though the newer one here was refused", async ({ page }) => {
+  await sharedSheet(page, "旅のしおり");
+  await openShare(page);
+  const first = await hold(page, SHARES, "PUT");
+  await row(page, "閲覧用リンクを作成").click();
+  await first.held;
+  await tray(page).getByRole("button", { name: "戻る" }).click();
+  const done = page.waitForResponse((response) => response.request().method() === "PUT" && response.url().includes("/shares/read"));
+  first.let((route) => route.continue());
+  await done;
+  await page.unroute(SHARES);
+  // It waits for the list to be closed. Another one is on its way when another tab turns links off.
+  const second = await hold(page, SHARES, "PUT");
+  await row(page, "閲覧用リンクを作成").click();
+  await second.held;
+  const off = await page.evaluate(async (id) => (await fetch(`/api/v1/sheets/${id}/shares/read`, { method: "DELETE", headers: { "x-txt-request": "1" } })).status, await openSheetId(page));
+  expect(off).toBe(200);
+  const refused = page.waitForResponse((response) => response.request().method() === "PUT" && response.status() === 412);
+  second.let((route) => route.continue());
+  await refused;
+  await expect(tray(page).locator(".tray-failed")).toHaveText("共有リンクの操作を完了できませんでした。");
+  await closeTray(page);
+  await page.waitForTimeout(800);
+  await expect(tray(page)).toBeHidden();
+});
+
 test("spec: shared edits are undone from the list, and a new edit link says what it does to the kept content", async ({ page, browser }) => {
   await sharedSheet(page, "旅のしおり\n朝8時に駅の時計の下");
   await openShare(page);

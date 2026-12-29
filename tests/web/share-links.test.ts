@@ -20,8 +20,8 @@ function link(url: string, server: string[]) {
     arrive = (how) => { if (how === "fail") reject(new TypeError("offline")); else resolve(); };
   });
   return {
-    made: { url },
-    make: async () => { started = true; await answer; server.push(url); return { url }; },
+    made: { id: url },
+    make: async () => { started = true; await answer; server.push(url); return { id: url }; },
     arrive: async (how?: "fail") => { arrive(how); await settle(); },
     isOnItsWay: () => started,
   };
@@ -41,19 +41,19 @@ describe("links on their way", () => {
     expect(await first).toBe("failed");
     expect(two.isOnItsWay()).toBe(true);
     await two.arrive();
-    expect(await second).toEqual({ url: "two" });
+    expect(await second).toEqual({ id: "two" });
     expect(server).toEqual(["two"]);
   });
 
   it("spec: a link works until another one of its kind, for its sheet, has replaced it", async () => {
     const links = new ShareLinks();
-    const read = await links.publish(SHEET, "read", async () => ({ url: "read" }));
-    const edit = await links.publish(SHEET, "edit", async () => ({ url: "edit" }));
-    const other = await links.publish("sheet-b", "read", async () => ({ url: "other" }));
+    const read = await links.publish(SHEET, "read", async () => ({ id: "read" }));
+    const edit = await links.publish(SHEET, "edit", async () => ({ id: "edit" }));
+    const other = await links.publish("sheet-b", "read", async () => ({ id: "other" }));
     for (const [sheet, mode, made] of [[SHEET, "read", read], [SHEET, "edit", edit], ["sheet-b", "read", other]] as const) {
       expect(links.works(sheet, mode, made!)).toBe(true);
     }
-    const next = await links.publish(SHEET, "read", async () => ({ url: "next" }));
+    const next = await links.publish(SHEET, "read", async () => ({ id: "next" }));
     expect(links.works(SHEET, "read", read!)).toBe(false);
     expect(links.works(SHEET, "read", next!)).toBe(true);
     expect(links.works(SHEET, "edit", edit!)).toBe(true);
@@ -61,7 +61,7 @@ describe("links on their way", () => {
 
   it("spec: a request that was given up, or failed, replaces nothing", async () => {
     const links = new ShareLinks();
-    const read = await links.publish(SHEET, "read", async () => ({ url: "read" }));
+    const read = await links.publish(SHEET, "read", async () => ({ id: "read" }));
     expect(await links.publish(SHEET, "read", async () => null)).toBeNull();
     await expect(links.publish(SHEET, "read", async () => { throw new TypeError("offline"); })).rejects.toThrow("offline");
     expect(links.works(SHEET, "read", read!)).toBe(true);
@@ -72,7 +72,7 @@ describe("links on their way", () => {
     const server: string[] = [];
     const slow = link("read", server);
     const made = links.publish(SHEET, "read", slow.make);
-    const edit = links.publish(SHEET, "edit", async () => ({ url: "edit" }));
+    const edit = links.publish(SHEET, "edit", async () => ({ id: "edit" }));
     const off = links.end(SHEET, ["read"], async () => { server.push("off"); });
     await settle();
     expect(server).toEqual([]);
@@ -87,7 +87,7 @@ describe("links on their way", () => {
 
   it("spec: no link is kept: the key of the sheet is in it, and this outlives a lock", async () => {
     const links = new ShareLinks();
-    const made = await links.publish(SHEET, "read", async () => ({ url: "https://txt.example/sheet/1#share-v1=key" }));
+    const made = await links.publish(SHEET, "read", async () => ({ id: "one", url: "https://txt.example/sheet/1#share-v1=key" }));
     expect(inspect(links, { depth: Infinity, showHidden: false })).not.toContain("share-v1");
     expect(links.works(SHEET, "read", made!)).toBe(true);
   });
@@ -199,7 +199,7 @@ describe("a link whose answer was lost", () => {
     await expect(endLink("read", list, async () => { throw invalid; }, 0)).rejects.toBe(invalid);
 
     const links = new ShareLinks();
-    const made = await links.publish(SHEET, "read", async () => ({ url: "read" }));
+    const made = await links.publish(SHEET, "read", async () => ({ id: "read" }));
     const end = (then: () => Promise<{ modes: string[]; ids?: string[] }>) => {
       let asked = 0;
       return links.end(SHEET, ["read"], () => endLink("read", () => (asked += 1) === 1 ? list() : then(), lost, 0)).catch((error: unknown) => error);
@@ -210,22 +210,22 @@ describe("a link whose answer was lost", () => {
     expect(links.works(SHEET, "read", made!)).toBe(true);
     expect(await end(lost)).toBeInstanceOf(LinkInDoubt);
     expect(links.works(SHEET, "read", made!)).toBe(false);
-    const still = await links.publish(SHEET, "read", async () => ({ url: "still" }));
+    const still = await links.publish(SHEET, "read", async () => ({ id: "still" }));
     expect(await end(list)).toBeInstanceOf(LinkInDoubt);
     expect(links.works(SHEET, "read", still!)).toBe(false);
     // Another one has taken its place: not everything is off, but this one is dead.
-    const next = await links.publish(SHEET, "read", async () => ({ url: "next" }));
+    const next = await links.publish(SHEET, "read", async () => ({ id: "next" }));
     expect(await end(async () => ({ modes: ["read"], ids: ["two"] }))).toBeInstanceOf(LinkInDoubt);
     expect(links.works(SHEET, "read", next!)).toBe(false);
-    const last = await links.publish(SHEET, "read", async () => ({ url: "last" }));
+    const last = await links.publish(SHEET, "read", async () => ({ id: "last" }));
     await expect(links.end(SHEET, ["read"], () => endLink("read", list, async () => { throw refused; }, 0))).rejects.toBeInstanceOf(LinkInDoubt);
     expect(links.works(SHEET, "read", last!)).toBe(false);
   });
 
   it("spec: a link is not shown later when a newer one of its kind may have taken its place", async () => {
     const links = new ShareLinks();
-    const read = await links.publish(SHEET, "read", async () => ({ url: "read" }));
-    const edit = await links.publish(SHEET, "edit", async () => ({ url: "edit" }));
+    const read = await links.publish(SHEET, "read", async () => ({ id: "read" }));
+    const edit = await links.publish(SHEET, "edit", async () => ({ id: "edit" }));
     const refused = new ApiRequestError(412, "PRECONDITION_FAILED", "sheet changed");
     await expect(links.publish(SHEET, "read", () => sendLink(LINK, async () => { throw refused; }, there("read"), 0))).rejects.toBe(refused);
     expect(links.works(SHEET, "read", read!)).toBe(true);
@@ -237,15 +237,52 @@ describe("a link whose answer was lost", () => {
     expect(links.works(SHEET, "read", found!)).toBe(true);
   });
 
+  it("spec: a link that is not in the list any more is not shown later, whoever ended it", async () => {
+    const links = new ShareLinks();
+    const refused = new ApiRequestError(412, "PRECONDITION_FAILED", "links changed");
+    const refuse = async (): Promise<never> => { throw refused; };
+    const look = (modes: string[], ids?: string[]) => async () => links.seen(SHEET, { modes, ids });
+    const make = async (id: string) => (await links.publish(SHEET, "read", async () => ({ id })))!;
+    const edit = await links.publish(SHEET, "edit", async () => ({ id: "edit" }));
+    const other = await links.publish("sheet-b", "read", async () => ({ id: "other" }));
+
+    // The sheet has changed, the links have not.
+    const read = await make("read");
+    await expect(links.publish(SHEET, "read", () => sendLink(LINK, refuse, look(["edit", "read"], ["edit", "read"]), 0))).rejects.toBe(refused);
+    expect(links.works(SHEET, "read", read)).toBe(true);
+    // Another tab has replaced it.
+    await expect(links.publish(SHEET, "read", () => sendLink(LINK, refuse, look(["edit", "read"], ["edit", "elsewhere"]), 0))).rejects.toBe(refused);
+    expect(links.works(SHEET, "read", read)).toBe(false);
+    expect(links.works(SHEET, "edit", edit!)).toBe(true);
+    expect(links.works("sheet-b", "read", other!)).toBe(true);
+
+    // Another tab has put the sheet back, and then this one is refused.
+    const next = await make("next");
+    const back = (list: () => Promise<unknown>) => links.end(SHEET, ["read", "edit"], () => endsAll(refuse, list, "failed"));
+    await expect(back(lost)).rejects.toBe(refused);
+    await expect(back(look(["edit", "read"], ["edit", "next"]))).rejects.toBe(refused);
+    expect(links.works(SHEET, "read", next)).toBe(true);
+    await expect(back(look([], []))).rejects.toBe(refused);
+    expect(links.works(SHEET, "read", next)).toBe(false);
+    expect(links.works(SHEET, "edit", edit!)).toBe(false);
+
+    // A server of the version before says the kinds only.
+    const last = await make("last");
+    links.seen(SHEET, { modes: ["read"] });
+    expect(links.works(SHEET, "read", last)).toBe(true);
+    links.seen(SHEET, { modes: ["edit"] });
+    expect(links.works(SHEET, "read", last)).toBe(false);
+  });
+
   it("spec: no link is shown later when the sheet may have been put back", async () => {
     const links = new ShareLinks();
-    const made = await links.publish(SHEET, "edit", async () => ({ url: "edit" }));
+    const made = await links.publish(SHEET, "edit", async () => ({ id: "edit" }));
     const refused = new ApiRequestError(412, "PRECONDITION_FAILED", "sheet changed");
-    const back = (send: () => Promise<unknown>) => links.end(SHEET, ["read", "edit"], () => endsAll(send, "failed")).catch((error: unknown) => error);
+    const back = (send: () => Promise<unknown>) => links.end(SHEET, ["read", "edit"], () => endsAll(send, there("edit"), "failed")).catch((error: unknown) => error);
     expect(await back(async () => { throw refused; })).toBe(refused);
     expect(links.works(SHEET, "edit", made!)).toBe(true);
     expect(await back(lost)).toMatchObject({ name: "LinkInDoubt", message: "failed", link: null });
     expect(links.works(SHEET, "edit", made!)).toBe(false);
-    expect(await endsAll(async () => "done", "failed")).toBe("done");
+    expect(await endsAll(async () => "done", lost, "failed")).toBe("done");
   });
 });

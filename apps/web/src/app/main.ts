@@ -3794,7 +3794,7 @@ async function restoreCheckpoint(vault: UnlockedVault, sheetId: string, checkpoi
     if (generation !== state.sessionGeneration) return;
     await shareLinks.end(sheetId, ["read", "edit"], () => endsAll(() => api.restoreSheet(sheetId, currentEtag, stored.mutationId, {
       ...fields, ...encrypted, referencedMediaIds: referencedMediaIds(recovered),
-    }), failed));
+    }), () => linksThereAre(sheetId), failed));
     if (generation !== state.sessionGeneration) return;
     const first = await readDocument(sheetId);
     if (generation !== state.sessionGeneration) return;
@@ -3908,6 +3908,8 @@ async function restoreSheet(vault: UnlockedVault, sheetId: string): Promise<void
 
 /** One for the whole visit: a request may outlive the page it was made on. */
 const shareLinks = new ShareLinks();
+/** For a request whose turn it is. */
+const linksThereAre = async (sheetId: string) => shareLinks.seen(sheetId, await api.listShareModes(sheetId));
 
 function manageSheetShare(): void {
   if (!state.sheetId || state.guest) return;
@@ -3924,7 +3926,7 @@ function manageSheetShare(): void {
       turnOff: (mode) => changeInTray(
         offRow(mode),
         () => shareLinks.end(sheetId, [mode], () => endLink(
-          mode, () => api.listShareModes(sheetId), (link) => api.revokeShare(sheetId, mode, link),
+          mode, () => linksThereAre(sheetId), (link) => api.revokeShare(sheetId, mode, link),
         )),
         t("リンクを無効にしました。"),
         t("リンクを無効にできませんでした。通信を確認してください。"),
@@ -4000,7 +4002,7 @@ async function publishLink(sheetId: string, mode: ShareMode, awaited: () => bool
     if (mode === "edit" && state.unlocked === vault) sheetNames.change(sheetId, { hasRecovery: true });
     return link;
   };
-  const list = () => api.listShareModes(sheetId);
+  const list = () => linksThereAre(sheetId);
   if (inDoubt) return made(await sendLink(inDoubt, null, list));
   const root = await deriveSheetRoot(vault.vaultKey, vault.accountId, sheetId, vault.keyVersion);
   let link: NewLink;

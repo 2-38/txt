@@ -11,27 +11,25 @@ import { ApiRequestError } from "./api.ts";
 import { t } from "./i18n.ts";
 import { SerialQueue } from "./serial-queue.ts";
 
+/** The kinds of link there are, and which ones: a server of the version before does not say the latter. */
+interface LinkList { modes: string[]; ids?: string[] }
+
 const kind = (sheetId: string, mode: ShareMode): string => `${sheetId}:${mode}`;
 
 export class ShareLinks {
   private readonly turns = new SerialQueue();
-  /** The last link of each kind that was made here, by its mark: the key of the sheet is in a link, and this outlives a lock. */
-  private readonly last = new Map<string, symbol>();
-  private readonly marks = new WeakMap<object, symbol>();
+  /** The last link of each kind that was made here, by its id: the key of the sheet is in a link, and this outlives a lock. */
+  private readonly last = new Map<string, string>();
 
   /** `make` answers null when it was given up before anything was changed. */
-  publish<Link extends object>(sheetId: string, mode: ShareMode, make: () => Promise<Link | null>): Promise<Link | null> {
+  publish<Link extends { id: string }>(sheetId: string, mode: ShareMode, make: () => Promise<Link | null>): Promise<Link | null> {
     return this.turns.run(async () => {
       const link = await make().catch((error: unknown) => {
         // The one before it may be dead, now or once the request arrives.
         if (error instanceof LinkInDoubt) this.last.delete(kind(sheetId, mode));
         throw error;
       });
-      if (link) {
-        const mark = Symbol();
-        this.marks.set(link, mark);
-        this.last.set(kind(sheetId, mode), mark);
-      }
+      if (link) this.last.set(kind(sheetId, mode), link.id);
       return link;
     });
   }
@@ -52,10 +50,21 @@ export class ShareLinks {
     });
   }
 
-  /** Whether nothing done here has ended this link since. */
-  works(sheetId: string, mode: ShareMode, link: object): boolean {
-    const mark = this.marks.get(link);
-    return mark !== undefined && this.last.get(kind(sheetId, mode)) === mark;
+  /**
+   * A list of the links there are, looked at while it is the turn of a request:
+   * one that is not in it has been ended elsewhere, and is not shown any more.
+   */
+  seen<List extends LinkList>(sheetId: string, list: List): List {
+    for (const mode of ["read", "edit"] as const) {
+      const id = this.last.get(kind(sheetId, mode));
+      if (id !== undefined && !(list.ids?.includes(id) ?? list.modes.includes(mode))) this.last.delete(kind(sheetId, mode));
+    }
+    return list;
+  }
+
+  /** Whether nothing that is known here has ended this link since. */
+  works(sheetId: string, mode: ShareMode, link: { id: string }): boolean {
+    return this.last.get(kind(sheetId, mode)) === link.id;
   }
 }
 
@@ -73,7 +82,7 @@ export class LinkInDoubt<Link> extends Error {
  * up may still arrive, and must not end a link that has been shown since.
  * undefined: a server of the version before does not say, and is not told.
  */
-export async function linkBefore(mode: ShareMode, list: () => Promise<{ modes: string[]; ids?: string[] }>): Promise<string | null | undefined> {
+export async function linkBefore(mode: ShareMode, list: () => Promise<LinkList>): Promise<string | null | undefined> {
   const { modes, ids } = await list();
   return ids && (ids[modes.indexOf(mode)] ?? null);
 }
@@ -89,7 +98,7 @@ const ARRIVES_MS = 1_000;
  * One that is there may be dead a moment later: the request can still arrive.
  */
 export async function endLink(
-  mode: ShareMode, list: () => Promise<{ modes: string[]; ids?: string[] }>, send: (id?: string) => Promise<unknown>, wait = ARRIVES_MS,
+  mode: ShareMode, list: () => Promise<LinkList>, send: (id?: string) => Promise<unknown>, wait = ARRIVES_MS,
 ): Promise<void> {
   const id = await linkBefore(mode, list);
   if (id === null) return;
@@ -107,13 +116,18 @@ export async function endLink(
   }
 }
 
-/** For a request that ends every link of a sheet: without an answer they may be dead, now or once it arrives. */
-export async function endsAll<T>(send: () => Promise<T>, failed: string): Promise<T> {
+/**
+ * For a request that ends every link of a sheet: without an answer they may be
+ * dead, now or once it arrives. When the sheet is another one by then, they may
+ * have been ended elsewhere: that is looked up.
+ */
+export async function endsAll<T>(send: () => Promise<T>, list: () => Promise<unknown>, failed: string): Promise<T> {
   try {
     return await send();
   } catch (error) {
-    if (error instanceof ApiRequestError && error.status < 500) throw error; // refused: that is an answer
-    throw new LinkInDoubt(failed, null);
+    if (!(error instanceof ApiRequestError) || error.status >= 500) throw new LinkInDoubt(failed, null);
+    if (error.status === 412) await list().catch(() => undefined);
+    throw error; // refused: that is an answer
   }
 }
 
