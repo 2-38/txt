@@ -95,8 +95,9 @@ npm run build          # build the Web app
 npm run test:e2e       # real-browser E2E (needs the dev server running)
 
 # Production
-npm run deploy                                   # build + deploy the Worker
+# Migrations first: the new Worker may need them. One that drops what the live Worker still uses comes after the deploy.
 npx wrangler d1 migrations apply txt --remote    # apply pending D1 migrations (not part of deploy)
+npm run deploy                                   # build + deploy the Worker
 bash scripts/smoke-prod.sh
 ```
 

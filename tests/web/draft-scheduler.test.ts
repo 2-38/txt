@@ -293,4 +293,37 @@ describe("DraftScheduler", () => {
     expect(await scheduler.flush()).toBe(true);
     expect(capture).toHaveBeenCalledTimes(2);
   });
+
+  it("spec: what the device refused is tried again though nobody types, and both are reported", async () => {
+    let isFull = true;
+    const written: string[] = [];
+    const refused: boolean[] = [];
+    const scheduler = new DraftScheduler({
+      delayMs: 200,
+      capture: () => async () => { if (isFull) throw new Error("quota"); written.push("text"); },
+      clear: async () => undefined,
+      onRefused: (value) => refused.push(value),
+    });
+    scheduler.noteChange();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(refused).toEqual([true]); // once, not with every try
+    expect(scheduler.refused).toBe(true);
+    isFull = false;
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(written).toEqual(["text"]);
+    expect(refused).toEqual([true, false]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(written).toHaveLength(1);
+  });
+
+  it("spec: a text that has left the page is not written later under a name that is no longer its own", async () => {
+    const capture = vi.fn(() => async () => { throw new Error("quota"); });
+    const scheduler = new DraftScheduler({ delayMs: 200, capture, clear: async () => undefined });
+    scheduler.noteChange();
+    await vi.advanceTimersByTimeAsync(300);
+    scheduler.cancel();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });

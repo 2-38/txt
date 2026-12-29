@@ -17,7 +17,7 @@ import { randomBytes } from "../../../../packages/protocol/src/crypto.ts";
 import { mediaCipherLength } from "../../../../packages/protocol/src/crypto.ts";
 import { MEDIA_SIZE_LIMITS } from "../../../../packages/protocol/src/media-limits.ts";
 import type { MediaInfo, MediaKind } from "../../../../packages/protocol/src/document.ts";
-import { api, ApiRequestError } from "./api.ts";
+import { api, ApiRequestError, fetchOrGiveUp } from "./api.ts";
 import { t } from "./i18n.ts";
 import type { CryptoBridge } from "./crypto-bridge.ts";
 import { mediaKindForType, renderableMime } from "./media-types.ts";
@@ -95,6 +95,76 @@ async function retryDelay(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+const isTransient = (error: unknown): boolean => error instanceof TypeError ||
+  (error instanceof ApiRequestError && (error.status === 408 || error.status === 429 || error.status >= 500));
+
+interface UploadStatus {
+  state: string;
+  acceptedParts: Array<{ partNumber: number; bytes: number }>;
+}
+
+async function uploadStatus(mediaId: string, signal?: AbortSignal): Promise<UploadStatus> {
+  const response = await fetchOrGiveUp(`/api/v1/media/uploads/${encodeURIComponent(mediaId)}`, {
+    method: "GET", credentials: "same-origin", signal,
+  });
+  signal?.throwIfAborted();
+  if (!response.ok) {
+    const body = await response.json().catch(() => null) as {
+      error?: { code?: unknown; message?: unknown };
+    } | null;
+    throw new ApiRequestError(response.status,
+      typeof body?.error?.code === "string" ? body.error.code : "HTTP_ERROR",
+      typeof body?.error?.message === "string" ? body.error.message : "upload status failed");
+  }
+  return await response.json() as UploadStatus;
+}
+
+const noLongerActive = (): ApiRequestError => new ApiRequestError(409, "UPLOAD_CANCELLED", "upload is no longer active");
+
+/** So long the server may take to prepare an upload, or to put it together, before it counts as failed. */
+const SETTLE_MS = 120_000;
+
+/** Looks at an upload until it has left the state it is only passing through; then what became of it. */
+async function stateAfter(passing: string, mediaId: string, signal: AbortSignal): Promise<string> {
+  const deadline = Date.now() + SETTLE_MS;
+  for (let looks = 0; ; looks++) {
+    await retryDelay(Math.min(1000 * 2 ** Math.min(looks, 3), 5000), signal);
+    let failure: unknown = new ApiRequestError(409, "UPLOAD_CONFLICT", `upload is still ${passing}`);
+    try {
+      const { state } = await uploadStatus(mediaId, signal);
+      if (state !== passing) return state;
+    } catch (error) {
+      signal.throwIfAborted();
+      if (!isTransient(error)) throw error;
+      failure = error;
+    }
+    if (Date.now() >= deadline) throw failure;
+  }
+}
+
+/**
+ * Every part is there. Without an answer, or while an earlier request is still
+ * at work, the server is asked what became of the upload: it may be complete,
+ * and must not be sent all over again.
+ */
+async function completeUpload(mediaId: string, signal: AbortSignal): Promise<void> {
+  const deadline = Date.now() + SETTLE_MS;
+  for (;;) {
+    try {
+      await api.completeUpload(mediaId);
+      return;
+    } catch (error) {
+      signal.throwIfAborted();
+      const isAtWork = error instanceof ApiRequestError && error.status === 409 &&
+        (error.code === "COMPLETE_BUSY" || error.code === "CONFLICT");
+      if (!(isTransient(error) || isAtWork) || Date.now() >= deadline) throw error;
+    }
+    const state = await stateAfter("completing", mediaId, signal);
+    if (state === "ready") return;
+    if (state !== "uploading") throw noLongerActive();
+  }
+}
+
 /** Retry only the already-encrypted, idempotent part; never regenerate a nonce. */
 async function uploadPart(mediaId: string, part: number, bytes: Uint8Array, signal: AbortSignal): Promise<void> {
   let transientFailures = 0;
@@ -115,38 +185,21 @@ async function uploadPart(mediaId: string, part: number, bytes: Uint8Array, sign
         if (busyRetries >= 16 || remaining <= 0) throw error;
         await retryDelay(Math.min(1000 * 2 ** Math.min(busyRetries++, 3), 5000, remaining), signal);
         // Poll failures share the part's transient budget; retry the GET, not encryption or PUT.
-        let status: {
-          state: string;
-          acceptedParts: Array<{ partNumber: number; bytes: number }>;
-        };
+        let status: UploadStatus;
         for (;;) {
           signal.throwIfAborted();
           if (Date.now() >= busyDeadline) throw error;
           try {
-            const response = await fetch(`/api/v1/media/uploads/${encodeURIComponent(mediaId)}`, {
-              method: "GET", credentials: "same-origin", signal,
-            });
-            signal.throwIfAborted();
-            if (!response.ok) {
-              const body = await response.json().catch(() => null) as {
-                error?: { code?: unknown; message?: unknown };
-              } | null;
-              throw new ApiRequestError(response.status,
-                typeof body?.error?.code === "string" ? body.error.code : "HTTP_ERROR",
-                typeof body?.error?.message === "string" ? body.error.message : "upload status failed");
-            }
-            status = await response.json() as typeof status;
+            status = await uploadStatus(mediaId, signal);
             break;
           } catch (pollError) {
             signal.throwIfAborted();
-            const retryable = pollError instanceof TypeError || (pollError instanceof ApiRequestError &&
-              (pollError.status === 408 || pollError.status === 429 || pollError.status >= 500));
-            if (!retryable || transientFailures >= 2) throw pollError;
+            if (!isTransient(pollError) || transientFailures >= 2) throw pollError;
             await retryDelay(1000 * ++transientFailures, signal);
           }
         }
         if (!["creating", "uploading", "completing", "ready"].includes(status.state)) {
-          throw new ApiRequestError(409, "UPLOAD_CANCELLED", "upload is no longer active");
+          throw noLongerActive();
         }
         if (status.acceptedParts.some((accepted) => accepted.partNumber === part && accepted.bytes === bytes.byteLength)) return;
         if (status.state !== "creating" && status.state !== "uploading") {
@@ -154,12 +207,84 @@ async function uploadPart(mediaId: string, part: number, bytes: Uint8Array, sign
         }
         continue;
       }
-      const retryable = error instanceof TypeError || (error instanceof ApiRequestError &&
-        (error.status === 408 || error.status === 429 || error.status >= 500));
-      if (!retryable || transientFailures >= 2) throw error;
+      if (!isTransient(error) || transientFailures >= 2) throw error;
       await retryDelay(1000 * ++transientFailures, signal);
     }
   }
+}
+
+type UploadRequest = Parameters<typeof api.startUpload>;
+
+/** An upload that is given up: the server may still hold room for it. No name, type or key is in it. */
+interface HeldRoom {
+  accountId: string;
+  request: UploadRequest;
+  /** Unknown while its start has not been answered. */
+  mediaId?: string;
+  /** While the server is being asked for it. */
+  returning?: Promise<void>;
+}
+const heldRoom = new Set<HeldRoom>();
+
+/**
+ * Without an answer the room for the file may be taken all the same. Asked for
+ * again under the same id the server gives the same upload: also when it was
+ * stopped meanwhile, because only then can it be given back.
+ */
+async function startUpload(accountId: string, request: UploadRequest): ReturnType<typeof api.startUpload> {
+  for (let failures = 0; ;) {
+    try {
+      return await api.startUpload(...request);
+    } catch (error) {
+      if (!isTransient(error)) throw error;
+      if (failures >= 2) {
+        heldRoom.add({ accountId, request });
+        throw error;
+      }
+      const wait = 1000 * ++failures;
+      await new Promise((resolve) => { setTimeout(resolve, wait); });
+    }
+  }
+}
+
+/** Whether the server holds no room for an upload any more, as far as it says so. */
+async function isReleased(mediaId: string): Promise<boolean> {
+  try {
+    const { released } = await api.cancelUpload(mediaId);
+    if (released !== undefined) return released;
+  } catch (error) {
+    if (!(error instanceof ApiRequestError)) return false;
+    if (error.status !== 409) return error.status === 404;
+  }
+  // Cancelled, says a server of the version before; or it cannot be: what is it then?
+  try {
+    return (await uploadStatus(mediaId)).state === "ready";
+  } catch (error) {
+    return error instanceof ApiRequestError && error.status === 404;
+  }
+}
+
+/** Whether the room of one upload is given back. */
+async function askForRoom(held: HeldRoom): Promise<boolean> {
+  if (held.mediaId === undefined) {
+    try {
+      held.mediaId = (await api.startUpload(...held.request)).mediaId;
+    } catch (error) {
+      // Refused: there is none. Without an answer, or a session, nobody knows.
+      return error instanceof ApiRequestError && !isTransient(error) && error.status !== 401 && error.status !== 403;
+    }
+  }
+  return isReleased(held.mediaId);
+}
+
+/** Remembered until the server has given it back, for the next file. Who asks meanwhile waits for the same answer. */
+function giveBack(held: HeldRoom): Promise<void> {
+  heldRoom.add(held);
+  held.returning ??= askForRoom(held).then((isFree) => {
+    held.returning = undefined;
+    if (isFree) heldRoom.delete(held);
+  });
+  return held.returning;
 }
 
 /**
@@ -169,6 +294,7 @@ async function uploadPart(mediaId: string, part: number, bytes: Uint8Array, sign
 export async function uploadFile(options: {
   file: File;
   kind: MediaKind;
+  accountId: string;
   documentId: string;
   sheetId?: string;
   bridge: CryptoBridge;
@@ -176,7 +302,7 @@ export async function uploadFile(options: {
   onProgress: (fraction: number) => void;
   onStarted: (mediaId: string) => void;
 }): Promise<UploadResult> {
-  const { file, kind, documentId, bridge } = options;
+  const { file, kind, accountId, documentId, bridge } = options;
   if (file.size === 0) throw new MediaRejectedError(t("空のファイルは添付できません。"));
 
   const cipherBytes = mediaCipherLength(file.size);
@@ -185,14 +311,21 @@ export async function uploadFile(options: {
   const noncePrefix = randomBytes(8);
   const fileKey = toBase64Url(fileKeyBytes);
 
-  const start = await api.startUpload({
+  // Before more room is asked for. Another account is asked for nothing of this one.
+  const held = [...heldRoom].filter((room) => room.accountId === accountId);
+  if (held.length > 0) {
+    await Promise.all(held.map(giveBack));
+    options.signal.throwIfAborted();
+  }
+  const request: UploadRequest = [{
     clientUploadId: crypto.randomUUID(),
     cipherBytes,
     cryptoFormat: 1,
     chunkBytes: CHUNK_PLAIN_BYTES + 16,
-  }, ...(options.sheetId === undefined ? [] : [options.sheetId]));
+  }, options.sheetId];
+  const start = await startUpload(accountId, request);
   if (options.sheetId !== undefined && start.sheetId !== options.sheetId) {
-    await api.cancelUpload(start.mediaId).catch(() => undefined);
+    await giveBack({ accountId, request, mediaId: start.mediaId });
     throw new Error(t("文書が更新されました。添付をやり直してください。"));
   }
   options.onStarted(start.mediaId);
@@ -201,6 +334,10 @@ export async function uploadFile(options: {
   let uploadedParts = 0;
 
   try {
+    // An earlier request of this one may still be at work: no part is taken before it is done.
+    if (start.state === "creating" && await stateAfter("creating", start.mediaId, options.signal) !== "uploading") {
+      throw noLongerActive();
+    }
     for (let partIndex = 0; partIndex < partCount; partIndex++) {
       if (options.signal.aborted) throw new DOMException("aborted", "AbortError");
       const startByte = partIndex * PART_BYTES;
@@ -241,7 +378,7 @@ export async function uploadFile(options: {
       options.onProgress(uploadedParts / partCount);
     }
 
-    await api.completeUpload(start.mediaId);
+    await completeUpload(start.mediaId, options.signal);
 
     const info: MediaInfo = {
       kind,
@@ -257,7 +394,7 @@ export async function uploadFile(options: {
     return { mediaId: start.mediaId, info };
   } catch (error) {
     // Both cancellation and terminal transfer failures must release the reservation.
-    await api.cancelUpload(start.mediaId).catch(() => undefined);
+    await giveBack({ accountId, request, mediaId: start.mediaId });
     throw error;
   }
 }
@@ -272,7 +409,7 @@ export async function fetchDecrypted(options: {
 }): Promise<Blob> {
   const { mediaId, info, documentId, bridge } = options;
   const path = options.share ? sharedPath(options.share, mediaId) : `/api/v1/media/${encodeURIComponent(mediaId)}/cipher`;
-  const response = await fetch(path, {
+  const response = await fetchOrGiveUp(path, {
     headers: options.share ? await signedShareHeaders(options.share, "GET", path, new Headers()) : undefined,
     credentials: options.share ? "omit" : "same-origin",
   });

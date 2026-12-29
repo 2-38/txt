@@ -93,8 +93,9 @@ npm run build          # Webをビルド
 npm run test:e2e       # 実ブラウザー E2E（dev サーバーが動いていること）
 
 # 本番
-npm run deploy                                   # ビルド + Worker のデプロイ
+# マイグレーションが先（新しい Worker が使うため）。動作中の Worker がまだ使う表を消すものだけは、デプロイのあと。
 npx wrangler d1 migrations apply txt --remote    # 未適用の D1 マイグレーションを適用（deploy には含まれない）
+npm run deploy                                   # ビルド + Worker のデプロイ
 bash scripts/smoke-prod.sh
 ```
 

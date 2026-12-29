@@ -16,17 +16,24 @@
 
 type Job = () => Promise<void>;
 
+/** So long after a failed write the next one is made, also when nobody types: a full device may have room again. */
+const AGAIN_MS = 5_000;
+
 export class DraftScheduler {
   private readonly delayMs: number;
   private readonly capture: () => Job;
   private readonly clearDraft: Job;
   private readonly onDurable?: (durable: boolean) => void;
+  private readonly onRefused?: (refused: boolean) => void;
   private timer: ReturnType<typeof setTimeout> | null = null;
+  private againTimer: ReturnType<typeof setTimeout> | null = null;
   private dirty = false;
   private pending: Job | null = null;
   private draining: Promise<void> | null = null;
   /** The newest snapshot did not reach the device. */
   private failed = false;
+  /** What is there now is not what `capture` was made for. */
+  private cancelled = false;
 
   constructor(options: {
     /** Length of the coalescing window. */
@@ -36,22 +43,47 @@ export class DraftScheduler {
     /** Deletes the stored draft. */
     clear: Job;
     onDurable?: (durable: boolean) => void;
+    /** The device has begun, or ceased, to refuse the text. */
+    onRefused?: (refused: boolean) => void;
   }) {
     this.delayMs = options.delayMs;
     this.capture = options.capture;
     this.clearDraft = options.clear;
     this.onDurable = options.onDurable;
+    this.onRefused = options.onRefused;
+  }
+
+  /** The device could not store the text: it is only on the page. */
+  get refused(): boolean {
+    return this.failed;
+  }
+
+  /** The device has the text as it is at this moment, and nothing is being written. */
+  get isStored(): boolean {
+    return !this.failed && !this.dirty && this.pending === null && this.draining === null;
   }
 
   /** A committed change happened; persist it within one window. */
   noteChange(): void {
+    this.cancelled = false;
     this.dirty = true;
     this.onDurable?.(false);
+    this.schedule();
+  }
+
+  private schedule(): void {
     if (this.timer !== null) return;
     this.timer = setTimeout(() => {
       this.timer = null;
       void this.flush();
     }, this.delayMs);
+  }
+
+  /** The text is as it was, but something that is kept with it has changed. */
+  noteDetail(): void {
+    this.cancelled = false;
+    this.dirty = true;
+    this.schedule();
   }
 
   /**
@@ -80,7 +112,7 @@ export class DraftScheduler {
   clear(): Promise<void> {
     this.cancelTimer();
     this.dirty = false;
-    this.failed = false; // also while the draft is still being deleted
+    this.setFailed(false); // also while the draft is still being deleted
     this.pending = this.clearDraft;
     return this.drain();
   }
@@ -92,14 +124,28 @@ export class DraftScheduler {
    */
   cancel(): void {
     this.cancelTimer();
+    this.cancelled = true;
     this.dirty = false;
     this.failed = false;
   }
 
   private cancelTimer(): void {
-    if (this.timer === null) return;
-    clearTimeout(this.timer);
-    this.timer = null;
+    for (const timer of [this.timer, this.againTimer]) if (timer !== null) clearTimeout(timer);
+    this.timer = this.againTimer = null;
+  }
+
+  private setFailed(failed: boolean): void {
+    if (failed === this.failed) return;
+    this.failed = failed;
+    if (!this.cancelled) this.onRefused?.(failed);
+  }
+
+  private tryAgainLater(): void {
+    if (this.cancelled || this.againTimer !== null) return;
+    this.againTimer = setTimeout(() => {
+      this.againTimer = null;
+      void this.flush();
+    }, AGAIN_MS);
   }
 
   private drain(): Promise<void> {
@@ -122,10 +168,11 @@ export class DraftScheduler {
           } catch {
             stored = false;
           }
-          this.failed = !stored && job !== this.clearDraft;
+          this.setFailed(!stored && job !== this.clearDraft);
         }
       } finally {
         this.draining = null;
+        if (this.failed) this.tryAgainLater();
         if (stored && !this.dirty) this.onDurable?.(true);
       }
     });

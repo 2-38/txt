@@ -101,8 +101,8 @@ body {
   color: var(--fg);
 }
 
-/* The line being written is scrolled clear of the bar, not behind it
-   (viewport.ts adds the software keyboard). */
+/* The line being written is scrolled clear of the bar, not behind it. Browsers
+   count this from the edge of the software keyboard: it must not be in here. */
 html {
   scroll-padding-bottom: calc(var(--bar) + 28px);
 }
@@ -390,17 +390,26 @@ body {
   min-height: var(--footer-height);
 }
 
-/* On the software keyboard: nothing to keep clear of below it. The bar goes on
-   behind the keys, which are glass in Safari — as far as Safari draws it: once
-   the page has been scrolled, it leaves out what is fixed down there. */
+/* On the software keyboard: nothing to keep clear of below it. */
 .controls.on-keyboard {
   padding-bottom: 6px;
 }
 
-.controls.on-keyboard::after {
+/* From the bar down the page is blank: the keys are glass in Safari, and text
+   would show between them and the bar. Safari cuts off what is fixed where the
+   layout viewport ends, which is above the keys once the page is scrolled
+   down; inside a layer of its own (will-change) it does not. The bar itself
+   stays out of that layer, in which its backdrop would not be the text. */
+.controls.on-keyboard + .below-bar {
+  position: relative;
+  z-index: 4;
+  will-change: opacity;
+}
+
+.controls.on-keyboard + .below-bar::before {
   content: "";
-  position: absolute;
-  inset: 100% 0 auto;
+  position: fixed;
+  inset: auto 0 calc(var(--keyboard) - 100vh);
   height: 100vh;
   background: var(--bg);
 }
@@ -500,7 +509,7 @@ body {
 
 /* Nothing can be saved or opened: the one message takes the place of all that
    cannot be used now. */
-.controls:not(.is-guest):has(.sync-status:is([data-state="conflict"], [data-state="auth-expired"], [data-state="decrypt-failed"])) {
+.controls:not(.is-guest):has(.sync-status:is([data-state="conflict"], [data-state="auth-expired"], [data-state="decrypt-failed"], [data-state="unstored"])) {
   grid-template-columns: minmax(0, 1fr) 44px;
 
   & :is(#attach-button, #sheet-button, #add-button) {
@@ -651,6 +660,7 @@ body {
 }
 
 .sync-status[data-state="error"],
+.sync-status[data-state="unstored"],
 .sync-status[data-state="conflict"],
 .sync-status[data-state="auth-expired"],
 .sync-status[data-state="decrypt-failed"] {
@@ -658,6 +668,7 @@ body {
 }
 
 .sync-status[data-state="error"]::before,
+.sync-status[data-state="unstored"]::before,
 .sync-status[data-state="conflict"]::before,
 .sync-status[data-state="auth-expired"]::before,
 .sync-status[data-state="decrypt-failed"]::before {
@@ -1433,6 +1444,15 @@ body {
   white-space: pre-wrap;
   word-break: break-all;
   max-height: 200px;
+  overflow: auto;
+}
+
+/* A text that is asked about can be a whole sheet; the answers stay in sight. */
+.dialog .link-preview-text {
+  max-height: 40dvh;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--tint);
   overflow: auto;
 }
 

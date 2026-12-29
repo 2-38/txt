@@ -246,9 +246,13 @@ routes.get("/sheets/:id/shares", async (c) => {
   const { accountId } = await resolveDocumentReader(c, "");
   const sheet = await loadDocumentMeta(c.env, accountId, c.req.param("id"));
   if (!sheet) throw notFound("sheet not found");
-  const rows = await c.env.DB.prepare("SELECT mode FROM sheet_shares WHERE sheet_id = ?1")
-    .bind(sheet.id).all<{ mode: ShareMode }>();
-  return c.json({ modes: rows.results.map(({ mode }) => mode) });
+  const [rows, ends] = await c.env.DB.batch([
+    c.env.DB.prepare("SELECT id, mode FROM sheet_shares WHERE sheet_id = ?1").bind(sheet.id),
+    c.env.DB.prepare(`SELECT read_shares_ended AS "read", edit_shares_ended AS "edit" FROM sheets WHERE id = ?1`).bind(sheet.id),
+  ]) as [D1Result<{ id: string; mode: ShareMode }>, D1Result<Record<ShareMode, number>>];
+  if (!ends.results[0]) throw notFound("sheet not found");
+  // The ids tell an owner whose answer was lost whether a link was made. They open nothing: the key is in the link.
+  return c.json({ modes: rows.results.map(({ mode }) => mode), ids: rows.results.map(({ id }) => id), ended: ends.results[0] });
 });
 
 routes.get("/sheets/:id/recovery", async (c) => {
@@ -285,10 +289,21 @@ routes.put("/sheets/:id/recovery", async (c) => {
 
 routes.put("/sheets/:id/shares/:mode", async (c) => {
   const accountId = await activeWriter(c);
-  const { id, publicKey } = await readJson<{ id?: unknown; publicKey?: unknown }>(c.req.raw, 1024);
+  // `replaces`: the link of this kind that the owner knows of, or null. A
+  // request that arrives late must not end one that was made after it was sent.
+  // `ended`: with null, how many of this kind had been ended by then. There may
+  // be none again, and a late request must not undo that.
+  // Pages of earlier versions do not say.
+  const { id, publicKey, replaces, ended } = await readJson<{ id?: unknown; publicKey?: unknown; replaces?: unknown; ended?: unknown }>(c.req.raw, 1024);
   const mode = c.req.param("mode");
   if ((mode !== "read" && mode !== "edit") || typeof id !== "string" || !UUID_RE.test(id) || id !== id.toLowerCase()) {
     throw unprocessable("invalid share");
+  }
+  if (replaces !== undefined && replaces !== null && (typeof replaces !== "string" || !UUID_RE.test(replaces))) {
+    throw unprocessable("invalid share to replace");
+  }
+  if (replaces === null && !(Number.isSafeInteger(ended) && (ended as number) >= 0)) {
+    throw unprocessable("number of ended shares required");
   }
   const key = decodeBase64Url(publicKey, "publicKey", 65);
   try {
@@ -297,6 +312,14 @@ routes.put("/sheets/:id/shares/:mode", async (c) => {
     throw unprocessable("invalid share public key");
   }
   const sheetId = c.req.param("id");
+  // The same request may arrive twice. Its link is there then, and nothing is
+  // done again: also not when the sheet, or what can be put back, has changed.
+  // The id alone does not make it the same one.
+  const isMade = async (): Promise<boolean> => await c.env.DB.prepare(
+    `SELECT 1 FROM sheet_shares s JOIN sheets d ON d.id = s.sheet_id
+      WHERE s.id = ?1 AND s.sheet_id = ?2 AND s.mode = ?3 AND s.public_key = ?4 AND d.account_id = ?5`,
+  ).bind(id, sheetId, mode, key, accountId).first() !== null;
+  if (await isMade()) return c.json({ ok: true });
   const verified = mode === "edit" ? await loadDocumentMeta(c.env, accountId, sheetId) : null;
   if (mode === "edit") {
     const etag = c.req.header("if-match");
@@ -312,8 +335,12 @@ routes.put("/sheets/:id/shares/:mode", async (c) => {
           SELECT 1 FROM sheet_media sm JOIN media m ON m.id = sm.media_id
            WHERE sm.document_id = d.id AND (m.state <> 'ready' OR m.sheet_id IS NOT d.id)
         )))
+        AND NOT EXISTS (SELECT 1 FROM sheet_shares s WHERE s.id = ?1)
+        AND (?8 = 0 OR (SELECT s.id FROM sheet_shares s WHERE s.sheet_id = d.id AND s.mode = ?4) IS ?9)
+        AND (?10 IS NULL OR d.${mode}_shares_ended = ?10)
      ON CONFLICT(sheet_id, mode) DO UPDATE SET id = excluded.id, public_key = excluded.public_key`,
-  ).bind(id, sheetId, accountId, mode, key, verified?.revision ?? null, verified?.sync_epoch ?? null);
+  ).bind(id, sheetId, accountId, mode, key, verified?.revision ?? null, verified?.sync_epoch ?? null,
+    replaces === undefined ? 0 : 1, replaces ?? null, replaces === null ? ended : null);
   if (verified) {
     // Each checkpoint write is gated by the same revision and the newly
     // published key. A concurrent edit invalidates the entire operation.
@@ -341,8 +368,9 @@ routes.put("/sheets/:id/shares/:mode", async (c) => {
          SELECT document_id, media_id FROM sheet_media WHERE document_id = ?1 AND ${guard}`,
       ).bind(...params),
     ]);
-    if (results[0]?.meta.changes !== 1) throw preconditionFailed("sheet changed");
-  } else if ((await publish.run()).meta.changes !== 1) {
+    if (results[0]?.meta.changes !== 1 && !await isMade()) throw preconditionFailed("sheet or its links changed");
+  } else if ((await publish.run()).meta.changes !== 1 && !await isMade()) {
+    if (await loadDocumentMeta(c.env, accountId, sheetId)) throw preconditionFailed("links changed");
     throw notFound("sheet not found");
   }
   return c.json({ ok: true });
@@ -350,11 +378,17 @@ routes.put("/sheets/:id/shares/:mode", async (c) => {
 
 routes.delete("/sheets/:id/shares/:mode", async (c) => {
   const accountId = await activeWriter(c);
-  await c.env.DB.prepare(
-    `DELETE FROM sheet_shares WHERE mode = ?3 AND sheet_id IN (
-       SELECT id FROM sheets WHERE id = ?1 AND account_id = ?2
-     )`,
-  ).bind(c.req.param("id"), accountId, c.req.param("mode")).run();
+  // `link`: the one the owner turns off. A request that arrives late must not
+  // end one that was made after it was sent. Pages of earlier versions do not say.
+  const link = c.req.query("link");
+  if (link !== undefined && !UUID_RE.test(link)) throw unprocessable("invalid share");
+  const owned = "mode = ?3 AND sheet_id IN (SELECT id FROM sheets WHERE id = ?1 AND account_id = ?2)";
+  const params = [c.req.param("id"), accountId, c.req.param("mode")];
+  await c.env.DB.prepare(`DELETE FROM sheet_shares WHERE ${owned} AND (?4 IS NULL OR id = ?4)`)
+    .bind(...params, link ?? null).run();
+  if (link !== undefined && await c.env.DB.prepare(`SELECT 1 FROM sheet_shares WHERE ${owned}`).bind(...params).first()) {
+    throw preconditionFailed("links changed");
+  }
   return c.json({ ok: true });
 });
 

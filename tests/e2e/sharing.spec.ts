@@ -98,6 +98,79 @@ test("spec: a link that could not be turned off is reported, also when the list 
   await expect(tray(page)).toBeHidden();
 });
 
+test("spec: a link is off when the server says so, though the answer to turning it off was lost", async ({ page }) => {
+  await sharedSheet(page, "旅のしおり");
+  await makeLink(page, "閲覧用");
+  await openShare(page);
+  await page.route(SHARES, async (route) => {
+    if (route.request().method() !== "DELETE") return route.fallback();
+    await route.fetch();
+    await route.abort();
+  });
+  await row(page, "閲覧用リンクを無効にする").click();
+  await expect(page.locator("#toast")).toHaveText("リンクを無効にしました。");
+  await page.unroute(SHARES);
+  await openShare(page);
+  await expect(row(page, "閲覧用リンクを無効にする")).toHaveCount(0);
+});
+
+test("spec: turning a link off that nobody waits for any more does not end a link made since", async ({ page, browser }) => {
+  await sharedSheet(page, "旅のしおり");
+  const first = await makeLink(page, "閲覧用");
+  await openShare(page);
+  let late = "";
+  await page.route(SHARES, (route) => {
+    if (route.request().method() !== "DELETE") return route.fallback();
+    late = route.request().url();
+    return route.abort();
+  });
+  await row(page, "閲覧用リンクを無効にする").click();
+  await expect(tray(page).locator(".tray-say")).toHaveText("リンクを無効にできませんでした。通信を確認してください。");
+  await page.unroute(SHARES);
+  await closeTray(page);
+  await openShare(page);
+  await row(page, "閲覧用リンクを作成").click();
+  await expect(field(page)).not.toHaveValue(first);
+  const second = await field(page).inputValue();
+  await closeTray(page);
+  const arrived = await page.evaluate(async (url) => (await fetch(url, { method: "DELETE", headers: { "x-txt-request": "1" } })).status, late);
+  expect(arrived).toBe(412);
+  await asGuest(browser, second, async (guest) => { await expect(editor(guest)).toHaveText("旅のしおり"); });
+});
+
+for (const mode of ["閲覧用", "共同編集用"] as const) {
+  test(`spec: a link that arrives after links were turned off does not bring sharing back (${mode})`, async ({ page }) => {
+    await sharedSheet(page, "旅のしおり");
+    let late: { url: string; body: string; etag: string } | undefined;
+    await page.route(SHARES, (route) => {
+      const request = route.request();
+      if (request.method() !== "PUT") return route.fallback();
+      late = { url: request.url(), body: request.postData()!, etag: request.headers()["if-match"] ?? "" };
+      return route.abort();
+    });
+    await openShare(page);
+    await row(page, `${mode}リンクを作成`).click();
+    await expect(tray(page).locator(".tray-failed")).toHaveText("リンクを作れませんでした。もう一度お試しください。");
+    await page.unroute(SHARES);
+    await page.waitForTimeout(450); // the same spot takes no second tap (§4.2)
+    await tray(page).getByRole("button", { name: "再試行" }).click();
+    await expect(field(page)).toHaveValue(/#share-v1=/);
+    await closeTray(page);
+    await openShare(page);
+    await row(page, `${mode}リンクを無効にする`).click();
+    await expect(page.locator("#toast")).toHaveText("リンクを無効にしました。");
+    const arrived = await page.evaluate(async ({ url, body, etag }) => (await fetch(url, {
+      method: "PUT", body, headers: { "x-txt-request": "1", "content-type": "application/json", ...(etag ? { "if-match": etag } : {}) },
+    })).status, late!);
+    expect(arrived).toBe(412);
+    await openShare(page);
+    await expect(row(page, `${mode}リンクを無効にする`)).toHaveCount(0);
+    // What is asked for now is made.
+    await closeTray(page);
+    expect(await makeLink(page, mode)).toContain("#share-v1=");
+  });
+}
+
 test("spec: a switch that failed, and a browser that stayed logged in, are reported after the list is closed", async ({ page, browser }) => {
   await sharedSheet(page, "読みたい本");
   const change = await hold(page, "**/api/v1/sheets/*", "PATCH");
@@ -185,6 +258,56 @@ for (const [way, leave] of [
     await expect(trayTitle(page)).toHaveText(way === "closed" ? "その他" : "このシートを共有");
   });
 }
+
+test("spec: when the answer to a new link is lost, the page asks which links there are, and shows it or says that it was not made", async ({ page, browser }) => {
+  await sharedSheet(page, "旅のしおり");
+  const old = await makeLink(page, "閲覧用");
+  const make = row(page, "閲覧用リンクを作成");
+  const again = tray(page).getByRole("button", { name: "再試行" });
+
+  // It never got there: said so, and the link before it goes on working.
+  await openShare(page);
+  await page.route(SHARES, fail);
+  await make.click();
+  await expect(tray(page).locator(".tray-failed")).toHaveText("リンクを作れませんでした。もう一度お試しください。");
+  await asGuest(browser, old, async (guest) => { await expect(editor(guest)).toHaveText("旅のしおり"); });
+
+  // It got there, but the answer did not come back: this is the link.
+  await page.unroute(SHARES);
+  await page.route(SHARES, async (route) => { await route.fetch(); await fail(route); });
+  await again.click();
+  const url = await field(page).inputValue();
+  expect(url).not.toBe(old);
+  await asGuest(browser, url, async (guest) => { await expect(editor(guest)).toHaveText("旅のしおり"); });
+  await asGuest(browser, old, async (guest) => { await expect(guest.getByText("共有シートを開けませんでした。")).toBeVisible(); });
+  await closeTray(page);
+});
+
+test("spec: a new link that nobody can ask about stays in doubt, and is the same one when it is found", async ({ page, browser }) => {
+  await sharedSheet(page, "旅のしおり");
+  const made: string[] = [];
+  await openShare(page);
+  await page.route(SHARES, async (route) => {
+    made.push((route.request().postDataJSON() as { id: string }).id);
+    await page.route("**/api/v1/sheets/*/shares", fail);
+    await route.fetch();
+    await fail(route);
+  });
+  await row(page, "共同編集用リンクを作成").click();
+  const said = tray(page).locator(".tray-failed");
+  await expect(said).toHaveText("リンクができたか、まだ確認できません。通信を確認してください。");
+  await page.unroute("**/api/v1/sheets/*/shares");
+  await page.waitForTimeout(450); // the same spot takes no second tap (§4.2)
+  await tray(page).getByRole("button", { name: "再試行" }).click();
+  const url = await field(page).inputValue();
+  expect(made).toHaveLength(1);
+  expect(url).toContain(made[0]);
+  await asGuest(browser, url, async (guest) => { await expect(guest.locator("#guest-mode")).toHaveText("共同編集"); });
+  await closeTray(page);
+  // What can be put back is known as well.
+  await openMore(page);
+  await expect(row(page, "共同編集の前に戻す")).toBeVisible();
+});
 
 test("spec: two links on their way are both shown, one after the other, and both work", async ({ page, browser }) => {
   await sharedSheet(page, "旅のしおり");
@@ -295,6 +418,37 @@ test("spec: a tap that was meant for the page before does not take a link away t
   await asGuest(browser, url, async (guest) => { await expect(editor(guest)).toHaveText("旅のしおり"); });
 });
 
+for (const when of ["before the logout is sent", "while the logout is on its way"]) {
+  test(`spec: a link that is ready ${when} does not keep the page open`, async ({ page }) => {
+    await sharedSheet(page, "保存済みの本文");
+    await expect(page.locator("#sync-status")).toHaveText(/^$|^同期済み$/);
+    const isWaiting = when.startsWith("before");
+    const link = await hold(page, SHARES, "PUT");
+    await openShare(page);
+    await row(page, "閲覧用リンクを作成").click();
+    await link.held;
+    await closeTray(page);
+    if (isWaiting) {
+      // The last line gets no answer, and the logout waits for it.
+      await page.route(/\/api\/v1\/sheets\/[^/]+$/, (route) => route.request().method() === "PUT" ? undefined : route.fallback());
+      await editor(page).fill("保存済みの本文・続き");
+    }
+    const logout = await hold(page, "**/api/v1/session", "DELETE");
+    let isSent = false;
+    void logout.held.then(() => { isSent = true; });
+    await openAccount(page);
+    await row(page, "ログアウト").click();
+    if (!isWaiting) await logout.held;
+    link.let((route) => route.continue());
+    await expect(field(page)).toBeVisible();
+    expect(isSent).toBe(!isWaiting);
+    logout.let((route) => route.continue());
+    await expect(page.locator("#gate-actions").getByRole("button", { name: "パスキーで開く" })).toBeVisible();
+    await expect(field(page)).toHaveCount(0);
+    await expect(editor(page)).toHaveCount(0);
+  });
+}
+
 test("spec: a link turned off while it was on its way is off, and is not shown", async ({ page }) => {
   await sharedSheet(page, "旅のしおり");
   const old = await makeLink(page, "閲覧用");
@@ -311,6 +465,60 @@ test("spec: a link turned off while it was on its way is off, and is not shown",
   await expect(tray(page)).toBeHidden();
   expect(old).toContain("#share-v1=");
   expect(await page.evaluate(async (id) => (await (await fetch(`/api/v1/sheets/${id}/shares`)).json() as { modes: string[] }).modes, await openSheetId(page))).toEqual([]);
+});
+
+test("spec: a link is not shown while the request that turns it off may still arrive", async ({ page }) => {
+  await sharedSheet(page, "旅のしおり");
+  await makeLink(page, "閲覧用");
+  await openShare(page);
+  const publish = await hold(page, SHARES, "PUT");
+  let late = "";
+  await page.route(SHARES, (route) => {
+    if (route.request().method() !== "DELETE") return route.fallback();
+    late = route.request().url();
+    return route.abort();
+  });
+  await row(page, "閲覧用リンクを作成").click();
+  await publish.held;
+  await tray(page).getByRole("button", { name: "戻る" }).click();
+  await row(page, "閲覧用リンクを無効にする").click();
+  publish.let((route) => route.continue());
+  // The list still has the link, and the request comes only after that look.
+  await expect(tray(page).locator(".tray-say")).toHaveText("リンクを無効にできませんでした。通信を確認してください。");
+  await closeTray(page);
+  await page.waitForTimeout(800);
+  await expect(tray(page)).toBeHidden();
+  await page.unroute(SHARES);
+  const arrived = await page.evaluate(async (url) => (await fetch(url, { method: "DELETE", headers: { "x-txt-request": "1" } })).status, late);
+  expect(arrived).toBe(200);
+  await openShare(page);
+  await expect(row(page, "閲覧用リンクを無効にする")).toHaveCount(0);
+});
+
+test("spec: a link that was ended elsewhere is not shown, though the newer one here was refused", async ({ page }) => {
+  await sharedSheet(page, "旅のしおり");
+  await openShare(page);
+  const first = await hold(page, SHARES, "PUT");
+  await row(page, "閲覧用リンクを作成").click();
+  await first.held;
+  await tray(page).getByRole("button", { name: "戻る" }).click();
+  const done = page.waitForResponse((response) => response.request().method() === "PUT" && response.url().includes("/shares/read"));
+  first.let((route) => route.continue());
+  await done;
+  await page.unroute(SHARES);
+  // It waits for the list to be closed. Another one is on its way when another tab turns links off.
+  const second = await hold(page, SHARES, "PUT");
+  await row(page, "閲覧用リンクを作成").click();
+  await second.held;
+  const off = await page.evaluate(async (id) => (await fetch(`/api/v1/sheets/${id}/shares/read`, { method: "DELETE", headers: { "x-txt-request": "1" } })).status, await openSheetId(page));
+  expect(off).toBe(200);
+  const refused = page.waitForResponse((response) => response.request().method() === "PUT" && response.status() === 412);
+  second.let((route) => route.continue());
+  await refused;
+  await expect(tray(page).locator(".tray-failed")).toHaveText("共有リンクの操作を完了できませんでした。");
+  await closeTray(page);
+  await page.waitForTimeout(800);
+  await expect(tray(page)).toBeHidden();
 });
 
 test("spec: shared edits are undone from the list, and a new edit link says what it does to the kept content", async ({ page, browser }) => {
@@ -455,4 +663,34 @@ test("spec: a note from an import link that was put off waits as the first row o
   expect(await openSheetId(page)).not.toBe(before);
   await openMore(page);
   await expect(row(page, "追加シートとして取り込む")).toHaveCount(0);
+});
+
+for (const mode of ["閲覧用", "共同編集用"] as const) {
+  test(`spec: a link the server has already is shown, though the request for it is refused (${mode})`, async ({ page, browser }) => {
+    await sharedSheet(page, "旅のしおり");
+    await page.route(SHARES, async (route) => {
+      await route.fetch(); // it arrives; what comes back is the answer to a second one
+      await route.fulfill({ status: 412, json: { error: { code: "PRECONDITION_FAILED", message: "links changed" } } });
+    });
+    const url = await makeLink(page, mode);
+    await asGuest(browser, url, async (guest) => { await expect(editor(guest)).toHaveText("旅のしおり"); });
+  });
+}
+
+test("spec: links are made and replaced while the server is still of the version before", async ({ page, browser }) => {
+  await sharedSheet(page, "旅のしおり");
+  const sent: object[] = [];
+  page.on("request", (request) => { if (request.method() === "PUT" && request.url().includes("/shares/")) sent.push(request.postDataJSON() as object); });
+  await page.route("**/api/v1/sheets/*/shares", async (route) => {
+    const { modes } = await (await route.fetch()).json() as { modes: string[] };
+    await route.fulfill({ json: { modes } });
+  });
+  for (const mode of ["閲覧用", "共同編集用"] as const) {
+    const old = await makeLink(page, mode);
+    const url = await makeLink(page, mode);
+    await asGuest(browser, url, async (guest) => { await expect(editor(guest)).toHaveText("旅のしおり"); });
+    await asGuest(browser, old, async (guest) => { await expect(guest.getByText("共有シートを開けませんでした。")).toBeVisible(); });
+  }
+  expect(sent).toHaveLength(4);
+  for (const request of sent) expect(Object.keys(request).sort()).toEqual(["id", "publicKey"]);
 });

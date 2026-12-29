@@ -1,5 +1,6 @@
 import { sharedPath, signedShareHeaders } from "../../../../packages/protocol/src/sheet-share.ts";
 import type { ShareMode, SheetShare } from "../../../../packages/protocol/src/sheet-share.ts";
+import type { LinkBefore, LinkList } from "./share-links.ts";
 /**
  * API client (spec §12.2).
  *
@@ -133,10 +134,71 @@ export interface ArchiveCreateResponse {
   };
 }
 
+/** So long a line may be silent before it counts as gone (spec §10.6). */
+const SILENCE_MS = 30_000;
+/** What is sent gets the time a slow line needs for it: 4 KB a second. */
+const SLOWEST_BYTES_PER_MS = 4;
+/** An upload that moves is never cut off. What a slow line has taken but not yet passed on can take a while. */
+const STALL_MS = 120_000;
+
+/** Reads as "no connection" everywhere: the retries and the words for that apply (`errorText`). */
+const noAnswer = (): TypeError => new TypeError("network timeout");
+
+/**
+ * `fetch` for what can be asked again: a line that hangs ends like one that is
+ * gone, so that nothing waits behind it for ever. An answer that goes on
+ * arriving is waited for, however slowly it comes.
+ */
+export async function fetchOrGiveUp(path: string, init: RequestInit = {}): Promise<Response> {
+  const limit = new AbortController();
+  const stop = (): void => limit.abort(init.signal!.reason);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let isLate = false;
+  const wait = (ms: number): void => {
+    clearTimeout(timer);
+    timer = setTimeout(() => { isLate = true; limit.abort(noAnswer()); }, ms);
+  };
+  if (init.signal?.aborted) stop();
+  init.signal?.addEventListener("abort", stop);
+  try {
+    wait(SILENCE_MS + (typeof init.body === "string" ? init.body.length : 0) / SLOWEST_BYTES_PER_MS);
+    const response = await fetch(path, { ...init, signal: limit.signal });
+    const reader = response.body?.getReader();
+    if (!reader) return response;
+    const chunks: Uint8Array[] = [];
+    try {
+      for (;;) {
+        wait(SILENCE_MS);
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+      }
+    } catch (error) {
+      if (response.ok || init.signal?.aborted) throw error;
+      chunks.length = 0; // refused all the same: what was said about it is the lesser part
+    }
+    const body = new Uint8Array(chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0));
+    let at = 0;
+    for (const chunk of chunks) {
+      body.set(chunk, at);
+      at += chunk.byteLength;
+    }
+    const { status, statusText, headers } = response;
+    // Some answers (204, 304) must not have a body, not even an empty one.
+    return new Response(at === 0 ? null : body, { status, statusText, headers });
+  } catch (error) {
+    throw isLate ? noAnswer() : error; // older browsers have their own word for what was ended
+  } finally {
+    clearTimeout(timer);
+    init.signal?.removeEventListener("abort", stop);
+  }
+}
+
 class ApiClient {
+  /** `untilAnswered`: without an answer nobody could tell whether it was done, and it cannot just be done again. */
   private async request<T>(
     path: string,
-    init: RequestInit & { json?: unknown } = {},
+    { untilAnswered, ...init }: RequestInit & { json?: unknown; untilAnswered?: boolean } = {},
   ): Promise<T> {
     const headers = new Headers(init.headers);
     let body = init.body;
@@ -149,7 +211,7 @@ class ApiClient {
       headers.set("x-txt-request", "1");
     }
 
-    const response = await fetch(path, {
+    const response = await (untilAnswered ? fetch : fetchOrGiveUp)(path, {
       ...init,
       method,
       headers,
@@ -193,7 +255,7 @@ class ApiClient {
   registerVerify(response: unknown) {
     return this.request<{ accountId: string; credentialId: string; scope: string }>(
       "/api/v1/auth/register/verify",
-      { method: "POST", json: { response } },
+      { method: "POST", json: { response }, untilAnswered: true },
     );
   }
 
@@ -237,7 +299,7 @@ class ApiClient {
   bootstrap(payload: Record<string, unknown>) {
     return this.request<{ ok: boolean; bootstrapId: string; documentId: string }>(
       "/api/v1/bootstrap",
-      { method: "POST", json: payload },
+      { method: "POST", json: payload, untilAnswered: true },
     );
   }
 
@@ -279,14 +341,14 @@ class ApiClient {
   credentialAddVerify(response: unknown) {
     return this.request<{ credentialId: string; status: string }>(
       "/api/v1/credentials/verify",
-      { method: "POST", json: { response } },
+      { method: "POST", json: { response }, untilAnswered: true },
     );
   }
 
   credentialActivate(payload: Record<string, unknown>) {
     return this.request<{ ok: boolean; credentialId: string; status: string }>(
       "/api/v1/credentials/activate",
-      { method: "POST", json: payload },
+      { method: "POST", json: payload, untilAnswered: true },
     );
   }
 
@@ -308,7 +370,7 @@ class ApiClient {
   recoveryComplete(payload: Record<string, unknown>) {
     return this.request<{ ok: boolean; operationId: string; credentialId: string }>(
       "/api/v1/recovery/complete",
-      { method: "POST", json: payload },
+      { method: "POST", json: payload, untilAnswered: true },
     );
   }
 
@@ -316,6 +378,7 @@ class ApiClient {
     return this.request<{ ok: boolean; recoveryVersion: number }>("/api/v1/recovery", {
       method: "PUT",
       json: payload,
+      untilAnswered: true,
     });
   }
 
@@ -324,7 +387,7 @@ class ApiClient {
     const headers = new Headers();
     if (etag) headers.set("if-none-match", etag);
     const path = share ? sharedPath(share) : this.documentPath(sheetId);
-    const response = await fetch(path, {
+    const response = await fetchOrGiveUp(path, {
       headers: share ? await signedShareHeaders(share, "GET", path, headers) : headers,
       credentials: share ? "omit" : "same-origin",
     });
@@ -381,16 +444,21 @@ class ApiClient {
     return this.request<{ id: string }>(this.documentPath(id), { method: "POST", json: payload });
   }
 
+  /** Not given up: arriving late it would undo what was chosen since. */
   setSheetHidden(id: string, hidden: boolean) {
-    return this.request<{ ok: boolean }>(this.documentPath(id), { method: "PATCH", json: { hidden } });
+    return this.request<{ ok: boolean }>(this.documentPath(id), { method: "PATCH", json: { hidden }, untilAnswered: true });
   }
 
+  /** `ids`: missing in the answer of a server of the version before. */
   listShareModes(id: string) {
-    return this.request<{ modes: ShareMode[] }>(`${this.documentPath(id)}/shares`);
+    return this.request<LinkList & { modes: ShareMode[] }>(`${this.documentPath(id)}/shares`);
   }
 
-  publishShare(id: string, mode: ShareMode, key: { id: string; publicKey: string }, etag?: string) {
-    return this.request<{ ok: boolean }>(`${this.documentPath(id)}/shares/${mode}`, { method: "PUT", json: key, headers: etag ? { "if-match": etag } : undefined });
+  /** Without a name for the one before it, this one ends whichever link is there when it arrives: also one that was made since. */
+  publishShare(id: string, mode: ShareMode, key: { id: string; publicKey: string } & LinkBefore, etag?: string) {
+    return this.request<{ ok: boolean }>(`${this.documentPath(id)}/shares/${mode}`, {
+      method: "PUT", json: key, headers: etag ? { "if-match": etag } : undefined, untilAnswered: key.replaces === undefined,
+    });
   }
 
   sheetRecovery(id: string) {
@@ -402,11 +470,14 @@ class ApiClient {
   restoreSheet(id: string, etag: string, sourceMutationId: string, payload: Record<string, unknown>) {
     return this.request<{ etag: string; revision: number }>(`${this.documentPath(id)}/recovery`, {
       method: "PUT", json: payload, headers: { "if-match": etag, "x-txt-recovery-mutation": sourceMutationId },
+      untilAnswered: true, // it ends every link of the sheet: also one that was made while it was on its way
     });
   }
 
-  revokeShare(id: string, mode: ShareMode) {
-    return this.request<{ ok: boolean }>(`${this.documentPath(id)}/shares/${mode}`, { method: "DELETE" });
+  /** Without a name it ends whichever link is there when it arrives, like above. */
+  revokeShare(id: string, mode: ShareMode, link?: string) {
+    const named = link === undefined ? "" : `?link=${encodeURIComponent(link)}`;
+    return this.request<{ ok: boolean }>(`${this.documentPath(id)}/shares/${mode}${named}`, { method: "DELETE", untilAnswered: link === undefined });
   }
 
   /* archives */
@@ -452,34 +523,48 @@ class ApiClient {
     }>(sheetId === undefined ? "/api/v1/media/uploads" : `/api/v1/media/uploads?sheet=${encodeURIComponent(sheetId)}`, { method: "POST", json: payload });
   }
 
-  async uploadPart(mediaId: string, partNumber: number, bytes: Uint8Array, signal?: AbortSignal): Promise<void> {
-    const response = await fetch(
-      `/api/v1/media/uploads/${encodeURIComponent(mediaId)}/parts/${partNumber}`,
-      {
-        method: "PUT",
-        headers: {
-          "content-type": "application/octet-stream",
-          "x-txt-request": "1",
-        },
-        body: bytes as unknown as BodyInit,
-        credentials: "same-origin",
-        signal,
-      },
-    );
-    if (!response.ok) {
-      let code = "UPLOAD_FAILED";
-      let message = `part upload failed (${response.status})`;
-      try {
-        const parsed = (await response.json()) as { error?: ApiErrorBody };
-        if (parsed?.error) {
-          code = parsed.error.code;
-          message = parsed.error.message;
+  /** Not by `fetch`, which does not tell whether an upload still moves. */
+  uploadPart(mediaId: string, partNumber: number, bytes: Uint8Array, signal?: AbortSignal): Promise<void> {
+    return new Promise((resolve, reject) => {
+      signal?.throwIfAborted();
+      const request = new XMLHttpRequest();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const end = (reason: unknown): void => { reject(reason); request.abort(); };
+      const wait = (ms: number): void => {
+        clearTimeout(timer);
+        timer = setTimeout(() => end(noAnswer()), ms);
+      };
+      const stop = (): void => end(signal!.reason);
+      signal?.addEventListener("abort", stop);
+      request.upload.onprogress = () => wait(STALL_MS);
+      request.onerror = () => reject(new TypeError("network error"));
+      request.onload = () => {
+        const { status } = request;
+        if (status >= 200 && status < 300) { resolve(); return; }
+        let code = "UPLOAD_FAILED";
+        let message = `part upload failed (${status})`;
+        try {
+          const parsed = JSON.parse(request.responseText) as { error?: ApiErrorBody };
+          if (parsed?.error) {
+            code = parsed.error.code;
+            message = parsed.error.message;
+          }
+        } catch {
+          // ignore
         }
-      } catch {
-        // ignore
-      }
-      throw new ApiRequestError(response.status, code, message);
-    }
+        reject(new ApiRequestError(status, code, message));
+      };
+      request.onloadend = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", stop);
+      };
+      request.open("PUT", `/api/v1/media/uploads/${encodeURIComponent(mediaId)}/parts/${partNumber}`);
+      request.setRequestHeader("content-type", "application/octet-stream");
+      request.setRequestHeader("x-txt-request", "1");
+      // Until the first sign of progress: a browser that gives none still gets the time a slow line needs.
+      wait(STALL_MS + bytes.byteLength / SLOWEST_BYTES_PER_MS);
+      request.send(bytes as unknown as XMLHttpRequestBodyInit);
+    });
   }
 
   completeUpload(mediaId: string) {
@@ -489,8 +574,9 @@ class ApiClient {
     );
   }
 
+  /** `released`: whether its room is free again. A server of the version before does not say. */
   cancelUpload(mediaId: string) {
-    return this.request<{ ok: boolean }>(
+    return this.request<{ ok: boolean; released?: boolean }>(
       `/api/v1/media/uploads/${encodeURIComponent(mediaId)}`,
       { method: "DELETE" },
     );
@@ -501,6 +587,7 @@ class ApiClient {
     return this.request<{ ok: boolean; operationId: string; state: string }>("/api/v1/account", {
       method: "DELETE",
       json: { confirm: "DELETE", operationId },
+      untilAnswered: true,
     });
   }
 }

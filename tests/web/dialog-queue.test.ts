@@ -37,8 +37,8 @@ const source = ts.createSourceFile(
 const NAMES = [
   "dialogToken", "dialogQueue", "releaseOpenDialog", "lastDialogAnswerAt", "showDialog", "openDialog", "abandonDialogs",
   "clearDialogContent", "textParagraph", "askConflict", "preparing", "prepareOnce", "caretBefore", "openTray",
-  "leaveTray", "tellFailure", "changeInTray", "manageSecurity", "rotationsAnnounced", "prefetchedArchives", "showMoreMenu",
-  "moreMenuPage", "sheetIsClear", "sendWhatIsLeft", "lockNow", "showAccount", "rotateRecovery", "endSession", "deleteAccount", "confirmRecoveryKey",
+  "leaveTray", "tellFailure", "changeInTray", "manageSecurity", "rotationsUnderWay", "prefetchedArchives", "showMoreMenu",
+  "moreMenuPage", "sheetIsClear", "sendWhatIsLeft", "lockNow", "showAccount", "rotateRecovery", "isLoggedOut", "logoutInDoubt", "isOpeningAgain", "isAsking", "questionsAnswered", "isTextKept", "tellPageStays", "endSession", "deleteAccount", "confirmRecoveryKey",
 ];
 /** In the app the moment in which a freshly opened dialog ignores input is longer; the tests need not wait that long. */
 const GUARD_MS = 60;
@@ -178,6 +178,7 @@ function appStubs() {
     sync: {
       saveBeforeSwitch: async () => { log.push("saved"); return true; },
       persistDraftNow: async () => { log.push("draft kept"); return true; },
+      refused: false,
     },
   };
   const api = {
@@ -212,6 +213,10 @@ function harness(Queue: typeof SerialQueue = SerialQueue) {
     ...trayPages,
     elements, tray, performance,
     keyboard: { leaves: () => undefined },
+    // Nobody is writing here; where the caret goes needs a browser (e2e/questions.spec.ts).
+    editorHasFocus: () => false,
+    leaveText: () => undefined,
+    backToText: () => false,
     SerialQueue: Queue,
     document: fakeDocument,
     window: {
@@ -559,7 +564,7 @@ describe("the shared dialog", () => {
     expect(h.app.log).toEqual(["rotation sent", "key forgotten"]);
     h.press("confirm");
     await settle();
-    expect(h.app.log).toEqual(["rotation sent", "key forgotten", "saved", "draft kept", "api.endSession", "key forgotten", "reload"]);
+    expect(h.app.log).toEqual(["rotation sent", "key forgotten", "saved", "draft kept", "api.endSession", "key forgotten", "draft kept", "reload"]);
   });
 
   it("spec: ending the session with nothing pending is not held up", async () => {
@@ -571,13 +576,14 @@ describe("the shared dialog", () => {
     // First of all the page stops opening by itself, however long the rest takes.
     // Then the text is sent while the session still works, and what could not be
     // sent stays (§6.4).
-    expect(h.app.log).toEqual(["key forgotten", "saved", "draft kept", "api.endSession", "key forgotten", "reload"]);
+    expect(h.app.log).toEqual(["key forgotten", "saved", "draft kept", "api.endSession", "key forgotten", "draft kept", "reload"]);
   });
 
   it("spec: a session whose text could be neither sent nor stored is not ended (§6.4)", async () => {
     const h = harness();
     h.app.state.sync.saveBeforeSwitch = async () => false;
     h.app.state.sync.persistDraftNow = async () => false;
+    h.app.state.sync.refused = true;
     h.showMoreMenu();
     h.tray.tap("パスキーとアカウント");
     h.tray.tap("ログアウト");

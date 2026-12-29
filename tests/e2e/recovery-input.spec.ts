@@ -6,6 +6,7 @@ for (const width of [375, 1280]) {
     await page.goto("/");
     const summary = page.locator("#gate-details summary");
     const input = page.locator("#recovery-input");
+    await expect(summary).toBeVisible(); // a press does not wait for the gate to come up
     await summary.press("Enter");
     await expect(input).toBeFocused();
     await expect(input).toBeInViewport();

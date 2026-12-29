@@ -32,6 +32,12 @@ function apart(film: Buffer, bytes: number): Buffer<ArrayBuffer> {
   return Buffer.concat([index, gap, film.subarray(index.length)]);
 }
 
+/** The server has it. 「同期済み」 itself may be gone at once: the save before it ends it (§4.6). */
+async function stored(page: Page): Promise<void> {
+  await page.waitForTimeout(100); // what was just written is noticed
+  await expect(page.locator("#sync-status")).toHaveAttribute("data-state", /^(saved|idle)$/);
+}
+
 const editor = (page: Page) => page.locator("#editor-host .ProseMirror");
 const video = (page: Page) => page.locator("#editor-host video");
 
@@ -43,11 +49,24 @@ async function register(page: Page): Promise<void> {
 }
 
 async function attach(page: Page, file: typeof ORANGE): Promise<void> {
-  const saved = page.waitForResponse((response) =>
-    /\/api\/v1\/(document|sheets\/[^/]+)$/.test(new URL(response.url()).pathname) &&
-    response.request().method() === "PUT" && response.status() === 200);
+  // The text typed just before is saved while the file is still on its way: only
+  // a save that was sent once the video stood in the text has the video in it.
+  const before = await video(page).count();
+  await page.evaluate((count) => {
+    Object.assign(window, { videosSaved: undefined });
+    const send = window.fetch;
+    window.fetch = async (input, init) => {
+      const hasVideo = document.querySelectorAll("#editor-host video").length > count;
+      const answer = await send(input, init);
+      if (hasVideo && init?.method === "PUT" && answer.ok && /\/api\/v1\/(document|sheets\/[^/]+)$/.test(String(input))) {
+        window.fetch = send;
+        Object.assign(window, { videosSaved: count + 1 });
+      }
+      return answer;
+    };
+  }, before);
   await page.locator("#file-input").setInputFiles(file);
-  await saved;
+  await page.waitForFunction((count) => (window as unknown as { videosSaved?: number }).videosSaved === count, before + 1);
 }
 
 interface Stills { asked: number; fail: number; held: Promise<void> | null; release: () => void }
@@ -129,7 +148,7 @@ test("spec: 動画は再生前に最初の絵を本来の縦横比で見せ、�
   await expect.poll(() => video(page).evaluate((node: HTMLVideoElement) => node.currentTime)).toBeGreaterThan(0.2);
   await editor(page).locator("p").first().click();
   await page.keyboard.type("を歩いた");
-  await expect(page.locator("#sync-status")).toHaveAttribute("data-state", "saved");
+  await stored(page);
   expect(await video(page).evaluate((node: HTMLVideoElement & { resets?: number }) => ({
     resets: node.resets, moving: node.currentTime > 0.2, poster: node.getAttribute("poster"),
   }))).toEqual({ resets: 0, moving: true, poster });
@@ -179,7 +198,7 @@ for (const [name, scroll] of [["過ぎた", 700], ["半ば過ぎた", 200]] as c
     await attach(page, TALL);
     await editor(page).press("ControlOrMeta+End");
     await page.keyboard.insertText(`${"行\n".repeat(80)}おわり`);
-    await expect(page.locator("#sync-status")).toHaveAttribute("data-state", "saved");
+    await stored(page);
     await watchStills(page, { held: true });
     await page.reload();
     const line = await editor(page).evaluate(async (surface, y) => {
@@ -203,7 +222,7 @@ test("spec: 書いている行は、上の動画が本来の大きさになっ�
   await attach(page, TALL);
   await editor(page).press("ControlOrMeta+End");
   await page.keyboard.insertText(`二行目\n${"本文\n".repeat(40)}`);
-  await expect(page.locator("#sync-status")).toHaveAttribute("data-state", "saved");
+  await stored(page);
   await watchStills(page, { held: true });
   await page.reload();
   await editor(page).getByText("二行目").click({ position: { x: 40, y: 10 } });
@@ -230,7 +249,7 @@ for (const place of ["見えている", "キーボードの後ろにある"] as 
     await attach(page, TALL);
     await editor(page).press("ControlOrMeta+End");
     await page.keyboard.insertText(`二行目\n${"本文\n".repeat(12)}書く行\n${"本文\n".repeat(40)}`);
-    await expect(page.locator("#sync-status")).toHaveAttribute("data-state", "saved");
+    await stored(page);
     await watchStills(page, { held: true });
     await page.reload();
     const written = place === "見えている" ? "二行目" : "書く行";
@@ -261,7 +280,7 @@ test("spec: 動画のあるシートへ戻ると、離れたときと同じ行�
   await expect.poll(() => picture(page), { timeout: 30_000 }).toBe("orange");
   await editor(page).press("ControlOrMeta+End");
   await page.keyboard.insertText(`川の記録\n${"行\n".repeat(60)}おわり`);
-  await expect(page.locator("#sync-status")).toHaveAttribute("data-state", "saved");
+  await stored(page);
   const place = () => editor(page).evaluate((surface) => ({
     line: Math.round(surface.querySelector("p:last-of-type")!.getBoundingClientRect().top),
     video: surface.querySelector("video")!.offsetHeight,
@@ -410,6 +429,26 @@ test("spec: 再起動したService Workerからも絵を得て、ロックで絵
   await page.getByRole("button", { name: "パスキーで開く" }).click();
   await video(page).scrollIntoViewIfNeeded();
   await expect.poll(() => picture(page), { timeout: 30_000 }).toBe("orange");
+});
+
+test("spec: 移動の直後にまだ絵を描けなくても、少し待って最初の絵を見せる", async ({ page }) => {
+  // What Chromium does on a busy machine: it has moved to the place, and draws nothing for a moment.
+  await page.addInitScript(() => {
+    const { drawImage } = CanvasRenderingContext2D.prototype;
+    const asked = new Map<string, number>();
+    CanvasRenderingContext2D.prototype.drawImage = function (this: CanvasRenderingContext2D, ...values: unknown[]) {
+      const [source] = values;
+      if (source instanceof HTMLVideoElement) {
+        const place = `${source.src} ${source.currentTime}`;
+        if (!asked.has(place)) asked.set(place, performance.now());
+        if (performance.now() - asked.get(place)! < 60) return;
+      }
+      Reflect.apply(drawImage, this, values);
+    } as typeof drawImage;
+  });
+  await register(page);
+  await attach(page, ORANGE);
+  await expect.poll(() => picture(page), { timeout: 10_000 }).toBe("orange");
 });
 
 test("spec: 絵を出せない動画は、本文幅の静かな枠で示す", async ({ page }) => {

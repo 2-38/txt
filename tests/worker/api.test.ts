@@ -866,6 +866,42 @@ describe("media upload", () => {
     expect(await mediaRows()).toEqual([{ id: remainingId, state: "uploading", cipher_bytes: 8192 }]);
   });
 
+  it.each(["abort", "delete"])("spec: cancelling says whether the room is free, and frees it when asked again (R2 %s fails once)", async (operation) => {
+    let failures = 1;
+    const failing = <T extends object>(object: T, key: string): T => new Proxy(object, { get(target, name) {
+      const value = Reflect.get(target, name);
+      if (name === key && failures > 0) return async () => { failures -= 1; throw new Error("injected R2 failure"); };
+      if (name === "resumeMultipartUpload" && key === "abort") {
+        return (...args: [string, string]) => failing(TEST_ENV.MEDIA.resumeMultipartUpload(...args), key);
+      }
+      return typeof value === "function" ? value.bind(target) : value;
+    } });
+    const MEDIA = failing(TEST_ENV.MEDIA, operation);
+    const cancel = async (id: string, cookie = account.cookie) => {
+      const response = await worker.fetch(new Request(`${BASE}/api/v1/media/uploads/${id}`, {
+        method: "DELETE", headers: { ...webHeaders, cookie },
+      }), { ...env, MEDIA } as Env, createExecutionContext());
+      return { status: response.status, released: ((await response.json()) as { released?: boolean }).released };
+    };
+    const cancelledId = await startUpload(4096);
+    const remainingId = await startUpload(8192);
+    // There is room for these two only.
+    await TEST_ENV.DB.prepare("UPDATE storage_usage SET limit_bytes = 12288 WHERE account_id = ?1").bind(account.accountId).run();
+    expect(await cancel(cancelledId)).toEqual({ status: 200, released: false });
+    expect((await requestUpload(4096, crypto.randomUUID())).status).toBe(413);
+    expect(await usage()).toMatchObject({ used_bytes: 0, reserved_bytes: 12_288 });
+    const answers = await Promise.all([cancel(cancelledId), cancel(cancelledId)]);
+    expect(answers).toContainEqual({ status: 200, released: true });
+    expect(answers.every(({ status, released }) => released === true || status === 404 || status === 409)).toBe(true);
+    expect((await cancel(cancelledId)).status).toBe(404);
+    expect(await usage()).toMatchObject({ used_bytes: 0, reserved_bytes: 8192 });
+    expect((await requestUpload(4096, crypto.randomUUID())).status).toBe(201);
+    expect((await mediaRows()).map(({ id }) => id)).toContain(remainingId);
+    // What is being deleted for another reason holds no room, and is left to the cleaning.
+    await TEST_ENV.DB.prepare("UPDATE media SET state = 'deleting', reservation_held = 0 WHERE id = ?1").bind(remainingId).run();
+    expect((await cancel(remainingId)).status).toBe(409);
+  });
+
   it("spec: concurrent duplicate DELETE releases its reservation exactly once in real D1", async () => {
     const cancelledId = await startUpload(4096);
     const remainingId = await startUpload(8192);

@@ -37,6 +37,8 @@ export type SyncState =
   | "saved"
   | "local-only"
   | "offline"
+  /** Not sent, and this device does not keep it either. */
+  | "unstored"
   | "conflict"
   | "auth-expired"
   | "decrypt-failed";
@@ -66,6 +68,7 @@ const MAX_WAIT_MS = 2000;
 const ACTIVE_POLL_MS = 2500;
 const IDLE_POLL_MS = 15000;
 const IDLE_AFTER_MS = 60000;
+const FIRST_BACKOFF_MS = 1000;
 const MAX_BACKOFF_MS = 30000;
 /**
  * Coalescing window of the encrypted local draft (spec §9.8): the document is
@@ -87,6 +90,18 @@ const TOO_LARGE_NOTICE = (): string =>
 /** Shown for as long as a page refuses a rolled-back server copy (§10.4). */
 const ROLLBACK_NOTICE = (): string =>
   t("サーバーの内容が以前の版に戻されています。適用していません。この画面の内容は端末に退避しました。再読み込みして確認してください。");
+
+/**
+ * What to say while the text is neither sent nor on this device (spec §4.6),
+ * with the reason if there is one. A notice that speaks of a copy on the
+ * device would not be true then.
+ */
+function unstoredNotice(detail?: string): string | undefined {
+  if (!detail) return undefined;
+  const reason = detail === TOO_LARGE_NOTICE() ? t("本文が上限（1MiB）を超えているため保存できません。")
+    : detail === ROLLBACK_NOTICE() ? t("サーバーの内容が以前の版に戻されています。適用していません。") : detail;
+  return t("{reason}文はこの画面にしかありません。閉じないでください。", { reason });
+}
 
 /** Same-browser tab notifications: metadata only, never keys or content. */
 const CHANNEL_NAME = "txt-document";
@@ -140,12 +155,13 @@ export class SyncEngine {
   private maxWaitTimer: number | null = null;
   private pollTimer: number | null = null;
   private retryTimer: number | null = null;
-  private backoffMs = 1000;
+  /** As long as this is the first one, no save has failed since the last that went through. */
+  private backoffMs = FIRST_BACKOFF_MS;
   private lastInteraction = Date.now();
   private stopped = false;
   private readonly sheetId?: string;
   private readonly share?: SheetShare;
-  private readonly draftSceneId?: string;
+  private readonly draftScope?: "shared:";
   private syncing = false;
   private dirty = false;
   private channel: BroadcastChannel | null = null;
@@ -157,7 +173,9 @@ export class SyncEngine {
   private words: DraftScheduler | null = null;
   private wordsAt = Number.NEGATIVE_INFINITY;
   /** Who still keeps a draft of words that are this sheet's by now. */
-  private secondCopy: SyncEngine | null = null;
+  private secondCopy: { forgetWords(): Promise<void> } | null = null;
+  /** The last thing that was reported, before anything was read into it. */
+  private told: { state: SyncState; detail?: string } | null = null;
   /** Drafts whose latest snapshot is not on the device yet. */
   private readonly unstored = new Set<"sheet" | "words">();
   private readonly revisions: RevisionGuard;
@@ -179,7 +197,7 @@ export class SyncEngine {
     documentId: string;
     sheetId?: string;
     share?: SheetShare;
-    draftSceneId?: string;
+    draftScope?: "shared:";
     keyVersion: number;
     vaultKey: Uint8Array;
     /** Base revision/ETag of the document already loaded into the editor. */
@@ -202,10 +220,17 @@ export class SyncEngine {
       ...options.callbacks,
       getDocument: () => this.heldDocument ?? this.onPage(),
       onState: (state, detail) => {
-        if (this.rollbackRefused) report("decrypt-failed", ROLLBACK_NOTICE());
+        this.told = { state, detail };
+        const { refused } = this;
         // The sheet is in sync; the words on the page are on this device only.
-        else if ((state === "idle" || state === "saved") && this.holdsWords()) report("local-only");
-        else report(state, detail);
+        if ((state === "idle" || state === "saved") && this.holdsWords()) [state, detail] = ["local-only", undefined];
+        if (this.rollbackRefused) report("decrypt-failed", refused ? unstoredNotice(ROLLBACK_NOTICE()) : ROLLBACK_NOTICE());
+        else if (!refused) report(state, detail);
+        else if (state === "auth-expired" || state === "decrypt-failed") report(state, unstoredNotice(detail));
+        else if (state !== "local-only" && state !== "offline" && state !== "saving") report(state, detail);
+        // It is on its way for the first time: no reason for alarm yet, and none to speak of this device.
+        else if (state !== "offline" && !detail && this.isOnItsWay()) report("saving");
+        else report("unstored", unstoredNotice(detail));
       },
     };
     this.baseDocument = snapshotOf(options.baseDocument ?? options.callbacks.getDocument());
@@ -213,7 +238,7 @@ export class SyncEngine {
     this.documentId = options.documentId;
     this.sheetId = options.sheetId;
     this.share = options.share;
-    this.draftSceneId = options.draftSceneId;
+    this.draftScope = options.draftScope;
     this.keyVersion = options.keyVersion;
     this.vaultKey = options.vaultKey;
     this.baseEtag = options.baseEtag ?? null;
@@ -226,9 +251,10 @@ export class SyncEngine {
         this.protectPendingDraft("sheet", !durable);
         if (durable) void this.dropSecondCopy();
       },
+      onRefused: this.tellAgain,
       // Dropped once the server holds the same content: keeping it would make
       // every reload ask "未確定の入力が残っています" for saved text (§10.6).
-      clear: () => clearDraft({ accountId: this.accountId, documentId: this.documentId, sceneId: this.draftSceneId }),
+      clear: () => clearDraft({ accountId: this.accountId, documentId: this.documentId, scope: this.draftScope }),
     });
   }
 
@@ -262,6 +288,11 @@ export class SyncEngine {
     this.channel = null;
   }
 
+  /** The device did not take the text the last time: it may be on the screen only. */
+  get refused(): boolean {
+    return this.drafts.refused || this.words?.refused === true;
+  }
+
   /**
    * Writes the encrypted local draft now instead of at the end of the
    * coalescing window (lock, page hidden). False: the device could not store
@@ -270,8 +301,9 @@ export class SyncEngine {
   async persistDraftNow(): Promise<boolean> {
     // Written anew in any case: another tab is offered them too, and may have thrown them away.
     if (this.holdsWords()) this.words?.noteChange();
-    const stored = await Promise.all([this.drafts.flush(), this.words?.flush() ?? true]);
-    return stored.every(Boolean);
+    await Promise.all([this.drafts.flush(), this.words?.flush()]);
+    // Asked now: what was typed while the slower of the two was written is in neither.
+    return this.drafts.isStored && (this.words?.isStored ?? true);
   }
 
   /* ---------------------------------------------------------------- */
@@ -296,6 +328,7 @@ export class SyncEngine {
       delayMs: DRAFT_WINDOW_MS,
       capture: () => this.holdsWords() ? this.captureDraft(place) : clear,
       onDurable: (durable) => this.protectPendingDraft("words", !durable),
+      onRefused: this.tellAgain,
       clear,
     });
   }
@@ -320,7 +353,7 @@ export class SyncEngine {
   }
 
   /** The words that `from` kept are this sheet's now. At every moment one of the two drafts holds them. */
-  async takeWords(from: SyncEngine): Promise<void> {
+  async takeWords(from: { forgetWords(): Promise<void> }): Promise<void> {
     this.secondCopy = from;
     if (await this.drafts.store()) await this.dropSecondCopy();
   }
@@ -335,6 +368,19 @@ export class SyncEngine {
   /** Another copy of the words is safe. Also after `stop()`. */
   async forgetWords(): Promise<void> {
     await this.words?.clear();
+  }
+
+  /** Whether the device keeps the text has changed, and with it what is true about it. */
+  private tellAgain = (): void => {
+    if (!this.told || (this.stopped && !this.rollbackRefused)) return;
+    const { state, detail } = this.told;
+    const isDone = state === "idle" || state === "saved";
+    if (!isDone || this.holdsWords() || this.rollbackRefused) this.callbacks.onState(state, detail);
+  };
+
+  /** Being sent for the first time, or about to be: not while a composition holds it up. */
+  private isOnItsWay(): boolean {
+    return this.backoffMs === FIRST_BACKOFF_MS && !this.holdsWords() && (this.syncing || this.mayBeSent());
   }
 
   private holdsWords(): boolean {
@@ -471,6 +517,7 @@ export class SyncEngine {
     if (!this.dirty) return;
     if (!this.mayBeSent()) {
       // Still composing: defer; the composition state change will re-trigger.
+      this.tellAgain();
       return;
     }
     // This exact content was refused for a reason a retry cannot cure (too
@@ -599,7 +646,7 @@ export class SyncEngine {
         this.unopenedBase = null;
         this.inFlight = null;
         this.refusedGeneration = -1;
-        this.backoffMs = 1000;
+        this.backoffMs = FIRST_BACKOFF_MS;
         this.forgetUnconfirmed();
 
         // Case C: Local edits or attachments arrived while POST /archives was
@@ -685,6 +732,8 @@ export class SyncEngine {
     this.inFlight = { generation, mutationId, encryptedRevision, document, payload };
 
     this.callbacks.onState("saving");
+    // The draft names it as well: another tab may have to know this save for ours (§10.6).
+    if (!this.unconfirmed.has(mutationId)) this.drafts.noteDetail();
     this.unconfirmed.add(mutationId);
     this.unconfirmedSends += 1;
     const sentAgainst = this.baseEtag;
@@ -724,7 +773,7 @@ export class SyncEngine {
       }
       // This device sealed that revision itself: it is the newest it knows.
       this.revisions.record(encryptedRevision);
-      this.backoffMs = 1000;
+      this.backoffMs = FIRST_BACKOFF_MS;
       if (this.baseEtag !== sentAgainst) {
         // A read moved the base while this save was in flight. Because the
         // save succeeded against the old base, the base held now is this very
@@ -865,8 +914,9 @@ export class SyncEngine {
         // Mutation conflict: the payload changed under the same id. Send a new
         // mutation id on the next attempt.
         this.inFlight = null;
-        this.backoffMs = 1000;
+        this.backoffMs = FIRST_BACKOFF_MS;
         this.scheduleRetry();
+        this.callbacks.onState("local-only"); // not on its way any more
         return;
       }
       if (error.status === 422) {
@@ -882,6 +932,7 @@ export class SyncEngine {
         const retryAfter = 5000;
         this.backoffMs = Math.max(this.backoffMs, retryAfter);
         this.scheduleRetry();
+        this.callbacks.onState("local-only");
         return;
       }
     }
@@ -902,7 +953,7 @@ export class SyncEngine {
       this.refuse(generation, t("本文の整合性が取れないため保存できません。"));
       return;
     }
-    this.callbacks.onState("offline", t("端末に保存済み・未同期"));
+    this.callbacks.onState("offline");
     this.scheduleRetry();
   }
 
@@ -1338,8 +1389,16 @@ export class SyncEngine {
    * If the server has moved past that base, the save fails closed with 412
    * and the explicit conflict dialog runs (spec §10.4) instead of this copy
    * silently overwriting newer remote content.
+   *
+   * `mutationIds`: the saves that were unanswered when the draft was written.
+   * If one of them did arrive, that copy is no other writer's. They stay
+   * unanswered here, and so go into this page's own draft as well.
    */
-  setBaseFromDraft(baseEtag: string | null): void {
+  setBaseFromDraft(baseEtag: string | null, mutationIds: readonly string[] = []): void {
+    for (const mutationId of mutationIds) {
+      this.unconfirmed.add(mutationId);
+      this.unconfirmedSends += 1;
+    }
     // A draft written by an earlier build may hold the weak form the edge
     // sent (`W/"…"`). It names the same copy as the strong form this page
     // holds, and must not be taken for another one.
@@ -1373,10 +1432,10 @@ export class SyncEngine {
       vaultKey: this.vaultKey,
       accountId: this.accountId,
       documentId: words?.documentId ?? this.documentId,
-      sceneId: words?.sceneId ?? this.draftSceneId,
+      ...(words ? { sceneId: words.sceneId } : { scope: this.draftScope }),
       plaintextDocument: serializeDocument(words ? this.onPage() : this.callbacks.getDocument()),
       baseEtag: words ? null : this.baseEtag,
-      mutationId: words ? null : this.inFlight?.mutationId ?? null,
+      mutationIds: words ? [] : [...this.unconfirmed],
       keyVersion: this.keyVersion,
       provisional: words ? !this.callbacks.isSafePoint() : !this.mayBeSent(),
     };

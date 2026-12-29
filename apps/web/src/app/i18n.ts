@@ -43,7 +43,6 @@ const EN: Record<string, string> = {
   白紙のシートを追加: "Add blank sheet",
   "追加 {count} / {limit} 枚 · 非表示 {hidden} 枚": "{count} / {limit} extra sheets · {hidden} hidden",
   "別のタブの下書きをこのタブに取り込みますか。": "Import the draft from another tab into this one?",
-  取り込まない: "Skip import",
   共同編集の前に戻す: "Undo shared edits",
   共同編集の前に戻しますか: "Undo shared edits?",
   "共同編集用リンクを作ったときの内容に戻します。このシートの共有リンクは使えなくなります。": "Goes back to the content from when the edit link was made. This sheet's share links stop working.",
@@ -89,6 +88,8 @@ const EN: Record<string, string> = {
   共同編集用リンク: "Edit link",
   共有リンク: "Share link",
   "共有リンクの操作を完了できませんでした。": "Couldn't complete the share link operation.",
+  "リンクを作れませんでした。もう一度お試しください。": "The link wasn't created. Please try again.",
+  "リンクができたか、まだ確認できません。通信を確認してください。": "Can't tell yet whether the link was created. Check your connection.",
   閲覧専用: "Read only",
   共同編集: "Shared editing",
   "まだ送信できていません。もう一度押すと、この端末に残して閉じます。": "Not sent yet. Press again to close; your text stays on this device.",
@@ -161,6 +162,8 @@ const EN: Record<string, string> = {
   保存中: "Saving",
   同期済み: "Synced",
   "端末に保存済み・未同期": "Not synced, kept here",
+  "文はこの画面にしかありません。閉じないでください。": "Your text is only on this screen. Please don't close it.",
+  "{reason}文はこの画面にしかありません。閉じないでください。": "{reason} Your text is only on this screen. Please don't close it.",
   競合を確認してください: "Please review the conflict",
   再ログインが必要です: "You need to sign in again",
   読み込み中: "Loading",
@@ -215,6 +218,16 @@ const EN: Record<string, string> = {
   "この端末では {date} までパスキーなしで開けます。": "This device opens without a passkey until {date}.",
   "次回はパスキーが必要です。": "You'll need your passkey next time.",
   ログアウト: "Log out",
+  "ログアウトを確認できませんでした。": "Couldn't confirm the logout.",
+  "このページは閉じましたが、サーバーではまだログインしたままかもしれません。通信を確認して、もう一度お試しください。":
+    "This page is locked, but the server may still count you as logged in. Check your connection and try again.",
+  もう一度ログアウト: "Log out again",
+  "ログアウトしましたが、このページは開いたままです": "You're logged out, but this page is still open",
+  "送信も、この端末への保存もできなかった文があります。ページを閉じると、この文は消えます。端末に保存できるようになったら、もう一度ログアウトしてください。":
+    "Some text couldn't be sent or kept on this device. If you close the page, that text is lost. Once this device can keep it, log out again.",
+  "送信も、この端末への保存もできなかった文があるため、このページは開いたままです。閉じると、この文は消えます。サーバーではまだログインしたままかもしれません。保存できるようになったら、もう一度ログアウトしてください。":
+    "This page is still open because some text couldn't be sent or kept on this device. If you close it, that text is lost. The server may still count you as logged in. Once the text can be saved, log out again.",
+  ページに戻る: "Back to the page",
   パスキーとログイン状況: "Passkeys and logins",
   パスキー: "Passkeys",
   "パスキー {number}": "Passkey {number}",
@@ -234,10 +247,12 @@ const EN: Record<string, string> = {
 
   "本文が上限（1MiB）を超えているため保存できません。内容は端末に保持しています。":
     "The sheet is over the 1 MiB limit and can't be saved. Your text is kept on this device.",
+  "本文が上限（1MiB）を超えているため保存できません。": "The sheet is over the 1 MiB limit and can't be saved.",
 
   // Rollback detection / recovery order
   "サーバーの内容が以前の版に戻されています。適用していません。この画面の内容は端末に退避しました。再読み込みして確認してください。":
     "The server returned an older version. It was not applied. What you see here has been kept on this device. Reload to review.",
+  "サーバーの内容が以前の版に戻されています。適用していません。": "The server returned an older version. It was not applied.",
   "サーバーの内容が、この端末で以前に開いた版より古くなっています":
     "The server's copy is older than one this device has already opened",
   以前より古い内容です: "This is an older copy",

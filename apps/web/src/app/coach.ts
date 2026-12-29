@@ -18,8 +18,8 @@ export interface CoachHint {
   text: string;
 }
 
-/** Shows `hints` in `layer`; returns an idempotent dismiss function. */
-export function showCoachMarks(layer: HTMLElement, hints: CoachHint[]): () => void {
+/** Shows `hints` in `layer`; returns an idempotent dismiss function. `gone`: they have left the screen. */
+export function showCoachMarks(layer: HTMLElement, hints: CoachHint[], gone: () => void): () => void {
   const ok = document.createElement("button");
   ok.type = "button";
   ok.className = "coach-ok";
@@ -46,7 +46,7 @@ export function showCoachMarks(layer: HTMLElement, hints: CoachHint[]): () => vo
     document.removeEventListener("beforeinput", dismiss, true);
     document.removeEventListener("compositionstart", dismiss, true);
     document.removeEventListener("pointerdown", onPointerDown, true);
-    void playExit(layer, "is-leaving");
+    void playExit(layer, "is-leaving").then(gone);
   };
   const onPointerDown = (event: PointerEvent): void => {
     if (!layer.contains(event.target as Node)) dismiss();
