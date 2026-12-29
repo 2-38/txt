@@ -369,11 +369,17 @@ routes.put("/sheets/:id/shares/:mode", async (c) => {
 
 routes.delete("/sheets/:id/shares/:mode", async (c) => {
   const accountId = await activeWriter(c);
-  await c.env.DB.prepare(
-    `DELETE FROM sheet_shares WHERE mode = ?3 AND sheet_id IN (
-       SELECT id FROM sheets WHERE id = ?1 AND account_id = ?2
-     )`,
-  ).bind(c.req.param("id"), accountId, c.req.param("mode")).run();
+  // `link`: the one the owner turns off. A request that arrives late must not
+  // end one that was made after it was sent. Pages of earlier versions do not say.
+  const link = c.req.query("link");
+  if (link !== undefined && !UUID_RE.test(link)) throw unprocessable("invalid share");
+  const owned = "mode = ?3 AND sheet_id IN (SELECT id FROM sheets WHERE id = ?1 AND account_id = ?2)";
+  const params = [c.req.param("id"), accountId, c.req.param("mode")];
+  await c.env.DB.prepare(`DELETE FROM sheet_shares WHERE ${owned} AND (?4 IS NULL OR id = ?4)`)
+    .bind(...params, link ?? null).run();
+  if (link !== undefined && await c.env.DB.prepare(`SELECT 1 FROM sheet_shares WHERE ${owned}`).bind(...params).first()) {
+    throw preconditionFailed("links changed");
+  }
   return c.json({ ok: true });
 });
 

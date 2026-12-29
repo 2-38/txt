@@ -1388,6 +1388,36 @@ describe("SyncEngine", () => {
     h.engine.stop();
   });
 
+  it.each([
+    ["429", () => new ApiRequestError(429, "TOO_MANY_REQUESTS", "rate limited")],
+    ["409", () => new ApiRequestError(409, "MUTATION_CONFLICT", "changed")],
+  ])("spec: what the server puts off (%s) is not said to be on its way while no device has it", async (_name, failure) => {
+    vi.spyOn(api, "document").mockResolvedValue(notModified);
+    const put = vi.spyOn(api, "putDocument").mockRejectedValue(failure());
+    draftStore.full = true;
+    const h = start({ revision: 5, text: "v5" });
+    h.type("nowhere but here");
+    while (put.mock.calls.length === 0) await vi.advanceTimersByTimeAsync(50);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(h.states.at(-1)).toBe("unstored");
+    h.engine.stop();
+  });
+
+  it("spec: that the sheet cannot be opened does not hide that its text is on this page only", async () => {
+    vi.spyOn(api, "document").mockResolvedValue(notModified);
+    vi.spyOn(api, "putDocument").mockRejectedValue(new Error("decrypt failed"));
+    draftStore.full = true;
+    const h = start({ revision: 5, text: "v5" });
+    h.type("nowhere but here");
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(h.states.at(-1)).toBe("decrypt-failed:内容を開けません。データは変更していません。文はこの画面にしかありません。閉じないでください。");
+    draftStore.full = false;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(h.states.at(-1)).toBe("decrypt-failed:内容を開けません。データは変更していません。");
+    h.engine.stop();
+  });
+
   it("spec: no notice speaks of a copy on this device that is not there", async () => {
     vi.spyOn(api, "document").mockResolvedValue(notModified);
     vi.spyOn(api, "putDocument");

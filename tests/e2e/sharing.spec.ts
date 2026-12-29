@@ -98,6 +98,30 @@ test("spec: a link that could not be turned off is reported, also when the list 
   await expect(tray(page)).toBeHidden();
 });
 
+test("spec: turning a link off that nobody waits for any more does not end a link made since", async ({ page, browser }) => {
+  await sharedSheet(page, "旅のしおり");
+  const first = await makeLink(page, "閲覧用");
+  await openShare(page);
+  let late = "";
+  await page.route(SHARES, (route) => {
+    if (route.request().method() !== "DELETE") return route.fallback();
+    late = route.request().url();
+    return route.abort();
+  });
+  await row(page, "閲覧用リンクを無効にする").click();
+  await expect(tray(page).locator(".tray-say")).toHaveText("リンクを無効にできませんでした。通信を確認してください。");
+  await page.unroute(SHARES);
+  await closeTray(page);
+  await openShare(page);
+  await row(page, "閲覧用リンクを作成").click();
+  await expect(field(page)).not.toHaveValue(first);
+  const second = await field(page).inputValue();
+  await closeTray(page);
+  const arrived = await page.evaluate(async (url) => (await fetch(url, { method: "DELETE", headers: { "x-txt-request": "1" } })).status, late);
+  expect(arrived).toBe(412);
+  await asGuest(browser, second, async (guest) => { await expect(editor(guest)).toHaveText("旅のしおり"); });
+});
+
 test("spec: a switch that failed, and a browser that stayed logged in, are reported after the list is closed", async ({ page, browser }) => {
   await sharedSheet(page, "読みたい本");
   const change = await hold(page, "**/api/v1/sheets/*", "PATCH");

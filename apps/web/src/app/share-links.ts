@@ -67,6 +67,18 @@ export async function linkBefore(mode: ShareMode, list: () => Promise<{ modes: s
   return ids && (ids[modes.indexOf(mode)] ?? null);
 }
 
+/**
+ * Turns the link of a kind off, whichever it is by now, and names it: a
+ * request that was given up may still arrive, and must not end a link that has
+ * been made since. A server of the version before is told the kind only.
+ */
+export async function endLink(
+  mode: ShareMode, list: () => Promise<{ modes: string[]; ids?: string[] }>, send: (id?: string) => Promise<unknown>,
+): Promise<void> {
+  const id = await linkBefore(mode, list);
+  if (id !== null) await send(id);
+}
+
 /** Until then a request whose answer was lost has arrived, or never will. */
 const ARRIVES_MS = 1_000;
 

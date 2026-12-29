@@ -880,4 +880,38 @@ describe("additional sheets and existing archive isolation", () => {
     expect((await make(undefined)).status).toBe(200);
     expect((await make(undefined)).status).toBe(200);
   });
+
+  it.each(["read", "edit"])("spec: turning a link off that arrives late does not end a newer one (%s)", async (mode) => {
+    const [owner, stranger] = [await seedActiveAccount(), await seedActiveAccount()];
+    const url = `${BASE}/api/v1/sheets/${crypto.randomUUID()}`;
+    const headers = { ...webHeaders, cookie: owner.cookie };
+    expect((await SELF.fetch(url, { method: "POST", headers, body: JSON.stringify(documentBody()) })).status).toBe(201);
+    const etag = (await SELF.fetch(url, { headers })).headers.get("etag")!;
+    const make = async (as = mode): Promise<string> => {
+      const { id, publicKey } = await prepareShareURL(BASE, new Uint8Array(32));
+      expect((await SELF.fetch(`${url}/shares/${as}`, {
+        method: "PUT", headers: { ...headers, "if-match": etag }, body: JSON.stringify({ id, publicKey }),
+      })).status).toBe(200);
+      return id;
+    };
+    const end = async (query = "", cookie = owner.cookie) =>
+      (await SELF.fetch(`${url}/shares/${mode}${query}`, { method: "DELETE", headers: { ...webHeaders, cookie } })).status;
+    const ids = async () => ((await (await SELF.fetch(`${url}/shares`, { headers })).json()) as { ids: string[] }).ids.sort();
+    const other = await make(mode === "read" ? "edit" : "read");
+    const first = await make();
+    const second = await make();
+    expect(await end(`?link=${first}`)).toBe(412); // it says that a link is still there
+    expect(await end(`?link=${other}`)).toBe(412); // of the other kind
+    expect(await end("?link=none")).toBe(422);
+    expect(await end("?link=")).toBe(422);
+    await end(`?link=${second}`, stranger.cookie);
+    expect(await ids()).toEqual([other, second].sort());
+    expect(await end(`?link=${second}`)).toBe(200);
+    expect(await end(`?link=${second}`)).toBe(200); // sent twice
+    expect(await ids()).toEqual([other]);
+    // Pages from before this rule do not name it.
+    await make();
+    expect(await end()).toBe(200);
+    expect(await ids()).toEqual([other]);
+  });
 });

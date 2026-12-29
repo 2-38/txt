@@ -392,7 +392,7 @@ describe("spec: an upload whose start is not answered", () => {
   it("ends when nobody answers, and at once when it is refused", async () => {
     vi.useFakeTimers();
     for (const [answer, starts] of [
-      [() => Promise.reject(new TypeError("network")), 3], [() => Promise.resolve(json({ error: { code: "FULL" } }, 413)), 1],
+      [() => Promise.reject(new TypeError("network")), 3], [() => Promise.resolve(json({ error: { code: "FULL" } }, 413)), 2], // the one before is asked about first
     ] as const) {
       const fetch = vi.fn(answer);
       vi.stubGlobal("fetch", fetch);
@@ -401,5 +401,181 @@ describe("spec: an upload whose start is not answered", () => {
       expect(await ended).toBe("failed");
       expect(fetch).toHaveBeenCalledTimes(starts);
     }
+  });
+});
+
+/** A server that keeps count of the room it holds; `lose` answers whether the reply to a request gets lost. */
+function serverOfUploads(lose: (step: string) => boolean = () => false) {
+  const rows = new Map<string, { mediaId: string; state: string; looks: number }>();
+  const log: string[] = [];
+  const server = {
+    rows, log, firstState: "uploading", completes: "ready",
+    /** What a look at an upload finds: it may have gone on by itself. */
+    look: (_row: { state: string; looks: number }): void => undefined,
+  };
+  const find = (id: string) => [...rows.values()].find((row) => row.mediaId === id);
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    const [, id, rest] = /uploads(?:\/([^/?]+))?(?:\/(\w+))?/.exec(url)!;
+    const step = id === undefined ? "start" : rest ?? (init?.method === "DELETE" ? "cancel" : "look");
+    log.push(step);
+    let answer: Response;
+    if (step === "start") {
+      const { clientUploadId } = JSON.parse(init!.body as string) as { clientUploadId: string };
+      const row = rows.get(clientUploadId) ?? { mediaId: crypto.randomUUID(), state: server.firstState, looks: 0 };
+      rows.set(clientUploadId, row);
+      answer = json({ mediaId: row.mediaId, state: row.state, partCount: 1, partBytes: 8_388_736, cipherBytes: 48 });
+    } else {
+      const row = find(id!);
+      if (!row) return json({ error: { code: "NOT_FOUND" } }, 404);
+      if (step === "look") { row.looks += 1; server.look(row); }
+      if (step === "parts" && row.state !== "uploading") return json({ error: { code: "CONFLICT" } }, 409);
+      if (step === "complete") {
+        if (row.state !== "uploading" && row.state !== "ready") return json({ error: { code: "CONFLICT" } }, 409);
+        row.state = server.completes;
+      }
+      if (step === "cancel") {
+        if (row.state === "ready" || row.state === "completing") return json({ error: { code: "CONFLICT" } }, 409);
+        for (const [key, value] of rows) if (value === row) rows.delete(key);
+      }
+      answer = json({ mediaId: row.mediaId, state: row.state, acceptedParts: [] });
+    }
+    if (lose(step)) throw new TypeError("network");
+    return answer;
+  }));
+  return server;
+}
+const outcome = (promise: Promise<{ mediaId: string }>) => promise.then(({ mediaId: id }) => id, (error: Error) => error.name);
+
+describe("spec: an upload that the server is still preparing", () => {
+  it("gets its first part when it can take one", async () => {
+    vi.useFakeTimers();
+    const server = serverOfUploads();
+    server.firstState = "creating";
+    server.look = (row) => { if (row.looks === 3) row.state = "uploading"; };
+    const ended = outcome(upload().promise);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await ended).toBe([...server.rows.values()][0]!.mediaId);
+    expect(server.log).toEqual(["start", "look", "look", "look", "parts", "complete"]);
+  });
+
+  it("is given back when it never can, and at once when it is stopped or gone", async () => {
+    vi.useFakeTimers();
+    const server = serverOfUploads();
+    server.firstState = "creating";
+    let ended = outcome(upload().promise);
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(await ended).toBe("ApiRequestError");
+    expect(server.rows.size).toBe(0);
+
+    const controller = new AbortController();
+    ended = outcome(upload(controller.signal).promise);
+    await vi.advanceTimersByTimeAsync(1_500);
+    controller.abort();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await ended).toBe("AbortError");
+    expect(server.rows.size).toBe(0);
+
+    server.look = (row) => { row.state = "deleting"; };
+    ended = outcome(upload().promise);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(await ended).toBe("ApiRequestError");
+  });
+});
+
+describe("spec: an upload whose end is not answered", () => {
+  it("has arrived when the server says so, and is not sent again", async () => {
+    vi.useFakeTimers();
+    const server = serverOfUploads((step) => step === "complete");
+    const ended = outcome(upload().promise);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await ended).toBe([...server.rows.values()][0]!.mediaId);
+    expect(server.log).toEqual(["start", "parts", "complete", "look"]);
+  });
+
+  it("is waited for while the server puts it together, also when a look at it fails", async () => {
+    vi.useFakeTimers();
+    let lost = 0;
+    const server = serverOfUploads((step) => step === "complete" || (step === "look" && (lost += 1) <= 4));
+    server.completes = "completing";
+    server.look = (row) => { if (row.looks === 8) row.state = "ready"; };
+    const ended = outcome(upload().promise);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(await ended).toBe([...server.rows.values()][0]!.mediaId);
+    expect(server.log.filter((step) => step === "complete" || step === "cancel")).toEqual(["complete"]);
+  });
+
+  it("is asked for again when the request never arrived", async () => {
+    vi.useFakeTimers();
+    const server = serverOfUploads();
+    const answer = vi.mocked(fetch).getMockImplementation()!;
+    let sent = 0;
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      if (String(url).endsWith("/complete") && (sent += 1) === 1) throw new TypeError("network");
+      return answer(url, init);
+    });
+    const ended = outcome(upload().promise);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await ended).toBe([...server.rows.values()][0]!.mediaId);
+    expect(sent).toBe(2);
+  });
+
+  it("ends after a while, when it is stopped, and at once when it is refused", async () => {
+    vi.useFakeTimers();
+    const server = serverOfUploads((step) => step === "complete");
+    server.completes = "completing";
+    let ended = outcome(upload().promise);
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(await ended).toBe("ApiRequestError");
+
+    const controller = new AbortController();
+    ended = outcome(upload(controller.signal).promise);
+    await vi.advanceTimersByTimeAsync(5_000);
+    controller.abort();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await ended).toBe("AbortError");
+
+    const answer = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (url, init) => String(url).endsWith("/complete")
+      ? json({ error: { code: "OBJECT_SIZE_MISMATCH" } }, 409) : answer(url, init));
+    server.log.length = 0;
+    ended = outcome(upload().promise);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await ended).toBe("ApiRequestError");
+    expect(server.log).not.toContain("look");
+  });
+});
+
+describe("spec: the room of an upload whose start was never answered", () => {
+  it("is given back before the next file asks for some", async () => {
+    vi.useFakeTimers();
+    let isCut = true;
+    const server = serverOfUploads(() => isCut);
+    let ended = outcome(upload().promise);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await ended).toBe("TypeError");
+    expect(server.rows.size).toBe(1);
+    const [lost] = server.rows.keys();
+
+    // Still no answer: it is not forgotten.
+    ended = outcome(upload().promise);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await ended).toBe("TypeError");
+    expect(server.rows.size).toBe(2);
+
+    isCut = false;
+    server.log.length = 0;
+    ended = outcome(upload().promise);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await ended).not.toBe("TypeError");
+    expect(server.rows.has(lost!)).toBe(false);
+    expect([...server.rows.values()].map(({ state }) => state)).toEqual(["ready"]);
+    expect(server.log.slice(0, 5).sort()).toEqual(["cancel", "cancel", "start", "start", "start"]);
+    expect(server.log[4]).toBe("start");
+
+    server.log.length = 0; // and not a second time
+    ended = outcome(upload().promise);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await ended;
+    expect(server.log).toEqual(["start", "parts", "complete"]);
   });
 });

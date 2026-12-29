@@ -468,8 +468,9 @@ class ApiClient {
     });
   }
 
-  revokeShare(id: string, mode: ShareMode) {
-    return this.request<{ ok: boolean }>(`${this.documentPath(id)}/shares/${mode}`, { method: "DELETE" });
+  revokeShare(id: string, mode: ShareMode, link?: string) {
+    const named = link === undefined ? "" : `?link=${encodeURIComponent(link)}`;
+    return this.request<{ ok: boolean }>(`${this.documentPath(id)}/shares/${mode}${named}`, { method: "DELETE" });
   }
 
   /* archives */

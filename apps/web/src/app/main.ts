@@ -63,7 +63,7 @@ import { shareApp } from "./share.ts";
 import { VideoStills } from "./video-still.ts";
 import type { VideoStill } from "./video-still.ts";
 import { SerialQueue } from "./serial-queue.ts";
-import { linkBefore, LinkInDoubt, sendLink, ShareLinks } from "./share-links.ts";
+import { endLink, linkBefore, LinkInDoubt, sendLink, ShareLinks } from "./share-links.ts";
 import { SheetNames } from "./sheet-names.ts";
 import type { SheetReader } from "./sheet-names.ts";
 import { SheetVisibility } from "./sheet-visibility.ts";
@@ -1538,7 +1538,7 @@ async function startSession(
     goToPlace(editor);
     placeCaret();
     // What was left on this very sheet is asked about when it is opened; everything else waits in 「…」.
-    if (waitingWords[0]?.here && !askedAbout.has(waitingWords[0].sceneId)) void offerImport();
+    if (waitingWords[0]?.here && !askedAbout.has(placeOf(waitingWords[0]))) void offerImport();
   } else if (state.pendingImport) void offerImport();
   else editor.focus();
   // Main and the caret come first; the other sheets are asked for behind them.
@@ -3105,6 +3105,8 @@ interface WaitingWords {
   /** Left on the sheet that is open. */
   here: boolean;
 }
+/** A tab goes by the same name on every sheet it wrote on. */
+const placeOf = ({ documentId, sceneId }: WaitingWords): string => `${documentId}:${sceneId}`;
 /** One after the other: the first one is `state.pendingImport`. */
 let waitingWords: WaitingWords[] = [];
 /** Asked about in this visit already; whoever put it off finds it in 「…」. */
@@ -3139,8 +3141,9 @@ function asText(text: string): DocumentModel {
   return { schemaVersion: 1, blocks: [{ id: crypto.randomUUID(), type: "text", text }], media: {} };
 }
 
-async function forgetWaitingWords(vault: UnlockedVault, { documentId, sceneId, draftId }: WaitingWords): Promise<void> {
-  waitingWords = waitingWords.filter((words) => words.sceneId !== sceneId);
+async function forgetWaitingWords(vault: UnlockedVault, waiting: WaitingWords): Promise<void> {
+  const { documentId, sceneId, draftId } = waiting;
+  waitingWords = waitingWords.filter((words) => placeOf(words) !== placeOf(waiting));
   state.pendingImport = waitingWords[0]?.model ?? null;
   await clearDraft({ accountId: vault.accountId, documentId, sceneId, draftId }).catch(() => undefined);
 }
@@ -3666,7 +3669,7 @@ async function offerImport(): Promise<void> {
   const { pendingImport, unlocked: vault } = state;
   if (!pendingImport || !vault || state.guest) return;
   const waiting = waitingWords.find(({ model }) => model === pendingImport);
-  if (waiting) askedAbout.add(waiting.sceneId);
+  if (waiting) askedAbout.add(placeOf(waiting));
   // Written here before, and nowhere else: only a clear word gives it up.
   const written = waiting !== undefined && !waiting.sceneId.startsWith(FROM_LINK);
   const decision = await showDialog({
@@ -3918,7 +3921,9 @@ function manageSheetShare(): void {
       publish: (mode) => showNewLink(sheetId, mode),
       turnOff: (mode) => changeInTray(
         offRow(mode),
-        () => shareLinks.end(sheetId, [mode], () => api.revokeShare(sheetId, mode)),
+        () => shareLinks.end(sheetId, [mode], () => endLink(
+          mode, () => api.listShareModes(sheetId), (link) => api.revokeShare(sheetId, mode, link),
+        )),
         t("リンクを無効にしました。"),
         t("リンクを無効にできませんでした。通信を確認してください。"),
       ),

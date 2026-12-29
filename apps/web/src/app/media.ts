@@ -98,6 +98,73 @@ async function retryDelay(ms: number, signal: AbortSignal): Promise<void> {
 const isTransient = (error: unknown): boolean => error instanceof TypeError ||
   (error instanceof ApiRequestError && (error.status === 408 || error.status === 429 || error.status >= 500));
 
+interface UploadStatus {
+  state: string;
+  acceptedParts: Array<{ partNumber: number; bytes: number }>;
+}
+
+async function uploadStatus(mediaId: string, signal: AbortSignal): Promise<UploadStatus> {
+  const response = await fetchOrGiveUp(`/api/v1/media/uploads/${encodeURIComponent(mediaId)}`, {
+    method: "GET", credentials: "same-origin", signal,
+  });
+  signal.throwIfAborted();
+  if (!response.ok) {
+    const body = await response.json().catch(() => null) as {
+      error?: { code?: unknown; message?: unknown };
+    } | null;
+    throw new ApiRequestError(response.status,
+      typeof body?.error?.code === "string" ? body.error.code : "HTTP_ERROR",
+      typeof body?.error?.message === "string" ? body.error.message : "upload status failed");
+  }
+  return await response.json() as UploadStatus;
+}
+
+const noLongerActive = (): ApiRequestError => new ApiRequestError(409, "UPLOAD_CANCELLED", "upload is no longer active");
+
+/** So long the server may take to prepare an upload, or to put it together, before it counts as failed. */
+const SETTLE_MS = 120_000;
+
+/** Looks at an upload until it has left the state it is only passing through; then what became of it. */
+async function stateAfter(passing: string, mediaId: string, signal: AbortSignal): Promise<string> {
+  const deadline = Date.now() + SETTLE_MS;
+  for (let looks = 0; ; looks++) {
+    await retryDelay(Math.min(1000 * 2 ** Math.min(looks, 3), 5000), signal);
+    let failure: unknown = new ApiRequestError(409, "UPLOAD_CONFLICT", `upload is still ${passing}`);
+    try {
+      const { state } = await uploadStatus(mediaId, signal);
+      if (state !== passing) return state;
+    } catch (error) {
+      signal.throwIfAborted();
+      if (!isTransient(error)) throw error;
+      failure = error;
+    }
+    if (Date.now() >= deadline) throw failure;
+  }
+}
+
+/**
+ * Every part is there. Without an answer, or while an earlier request is still
+ * at work, the server is asked what became of the upload: it may be complete,
+ * and must not be sent all over again.
+ */
+async function completeUpload(mediaId: string, signal: AbortSignal): Promise<void> {
+  const deadline = Date.now() + SETTLE_MS;
+  for (;;) {
+    try {
+      await api.completeUpload(mediaId);
+      return;
+    } catch (error) {
+      signal.throwIfAborted();
+      const isAtWork = error instanceof ApiRequestError && error.status === 409 &&
+        (error.code === "COMPLETE_BUSY" || error.code === "CONFLICT");
+      if (!(isTransient(error) || isAtWork) || Date.now() >= deadline) throw error;
+    }
+    const state = await stateAfter("completing", mediaId, signal);
+    if (state === "ready") return;
+    if (state !== "uploading") throw noLongerActive();
+  }
+}
+
 /** Retry only the already-encrypted, idempotent part; never regenerate a nonce. */
 async function uploadPart(mediaId: string, part: number, bytes: Uint8Array, signal: AbortSignal): Promise<void> {
   let transientFailures = 0;
@@ -118,27 +185,12 @@ async function uploadPart(mediaId: string, part: number, bytes: Uint8Array, sign
         if (busyRetries >= 16 || remaining <= 0) throw error;
         await retryDelay(Math.min(1000 * 2 ** Math.min(busyRetries++, 3), 5000, remaining), signal);
         // Poll failures share the part's transient budget; retry the GET, not encryption or PUT.
-        let status: {
-          state: string;
-          acceptedParts: Array<{ partNumber: number; bytes: number }>;
-        };
+        let status: UploadStatus;
         for (;;) {
           signal.throwIfAborted();
           if (Date.now() >= busyDeadline) throw error;
           try {
-            const response = await fetchOrGiveUp(`/api/v1/media/uploads/${encodeURIComponent(mediaId)}`, {
-              method: "GET", credentials: "same-origin", signal,
-            });
-            signal.throwIfAborted();
-            if (!response.ok) {
-              const body = await response.json().catch(() => null) as {
-                error?: { code?: unknown; message?: unknown };
-              } | null;
-              throw new ApiRequestError(response.status,
-                typeof body?.error?.code === "string" ? body.error.code : "HTTP_ERROR",
-                typeof body?.error?.message === "string" ? body.error.message : "upload status failed");
-            }
-            status = await response.json() as typeof status;
+            status = await uploadStatus(mediaId, signal);
             break;
           } catch (pollError) {
             signal.throwIfAborted();
@@ -147,7 +199,7 @@ async function uploadPart(mediaId: string, part: number, bytes: Uint8Array, sign
           }
         }
         if (!["creating", "uploading", "completing", "ready"].includes(status.state)) {
-          throw new ApiRequestError(409, "UPLOAD_CANCELLED", "upload is no longer active");
+          throw noLongerActive();
         }
         if (status.acceptedParts.some((accepted) => accepted.partNumber === part && accepted.bytes === bytes.byteLength)) return;
         if (status.state !== "creating" && status.state !== "uploading") {
@@ -161,21 +213,43 @@ async function uploadPart(mediaId: string, part: number, bytes: Uint8Array, sign
   }
 }
 
+type UploadRequest = Parameters<typeof api.startUpload>;
+
+/** Starts that nobody answered: the server may hold room for them. No name, type or key is in them. */
+const unanswered = new Set<UploadRequest>();
+
 /**
  * Without an answer the room for the file may be taken all the same. Asked for
  * again under the same id the server gives the same upload: also when it was
  * stopped meanwhile, because only then can it be given back.
  */
-async function startUpload(...request: Parameters<typeof api.startUpload>): ReturnType<typeof api.startUpload> {
+async function startUpload(...request: UploadRequest): ReturnType<typeof api.startUpload> {
   for (let failures = 0; ;) {
     try {
       return await api.startUpload(...request);
     } catch (error) {
-      if (!isTransient(error) || failures >= 2) throw error;
+      if (!isTransient(error)) throw error;
+      if (failures >= 2) {
+        unanswered.add(request);
+        throw error;
+      }
       const wait = 1000 * ++failures;
       await new Promise((resolve) => { setTimeout(resolve, wait); });
     }
   }
+}
+
+/** Before more room is asked for. What gets no answer again is kept for the next time. */
+async function giveBackUnanswered(): Promise<void> {
+  const requests = [...unanswered];
+  unanswered.clear();
+  await Promise.all(requests.map(async (request) => {
+    try {
+      await api.cancelUpload((await api.startUpload(...request)).mediaId);
+    } catch (error) {
+      if (isTransient(error)) unanswered.add(request);
+    }
+  }));
 }
 
 /**
@@ -201,6 +275,10 @@ export async function uploadFile(options: {
   const noncePrefix = randomBytes(8);
   const fileKey = toBase64Url(fileKeyBytes);
 
+  if (unanswered.size > 0) {
+    await giveBackUnanswered();
+    options.signal.throwIfAborted();
+  }
   const start = await startUpload({
     clientUploadId: crypto.randomUUID(),
     cipherBytes,
@@ -217,6 +295,10 @@ export async function uploadFile(options: {
   let uploadedParts = 0;
 
   try {
+    // An earlier request of this one may still be at work: no part is taken before it is done.
+    if (start.state === "creating" && await stateAfter("creating", start.mediaId, options.signal) !== "uploading") {
+      throw noLongerActive();
+    }
     for (let partIndex = 0; partIndex < partCount; partIndex++) {
       if (options.signal.aborted) throw new DOMException("aborted", "AbortError");
       const startByte = partIndex * PART_BYTES;
@@ -257,7 +339,7 @@ export async function uploadFile(options: {
       options.onProgress(uploadedParts / partCount);
     }
 
-    await api.completeUpload(start.mediaId);
+    await completeUpload(start.mediaId, options.signal);
 
     const info: MediaInfo = {
       kind,

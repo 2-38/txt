@@ -226,7 +226,7 @@ export class SyncEngine {
         if ((state === "idle" || state === "saved") && this.holdsWords()) [state, detail] = ["local-only", undefined];
         if (this.rollbackRefused) report("decrypt-failed", refused ? unstoredNotice(ROLLBACK_NOTICE()) : ROLLBACK_NOTICE());
         else if (!refused) report(state, detail);
-        else if (state === "auth-expired") report(state, unstoredNotice(detail));
+        else if (state === "auth-expired" || state === "decrypt-failed") report(state, unstoredNotice(detail));
         else if (state !== "local-only" && state !== "offline" && state !== "saving") report(state, detail);
         // It is on its way for the first time: no reason for alarm yet, and none to speak of this device.
         else if (state !== "offline" && !detail && this.isOnItsWay()) report("saving");
@@ -910,6 +910,7 @@ export class SyncEngine {
         this.inFlight = null;
         this.backoffMs = FIRST_BACKOFF_MS;
         this.scheduleRetry();
+        this.tellAgain(); // not on its way any more
         return;
       }
       if (error.status === 422) {
@@ -925,6 +926,7 @@ export class SyncEngine {
         const retryAfter = 5000;
         this.backoffMs = Math.max(this.backoffMs, retryAfter);
         this.scheduleRetry();
+        this.tellAgain();
         return;
       }
     }

@@ -269,6 +269,51 @@ test.describe("text of a tab that is closed", () => {
     expect(await textOf(next)).toBe("一行目・机で書いた");
   });
 
+  test("spec: a tab that left text on two sheets is asked about on both", async ({ page, context }) => {
+    await register(page);
+    await write(page, "一行目");
+    await saved(page);
+    await addSheet(page);
+    await write(page, "買い物");
+    await saved(page);
+    const main = await another(context);
+    const left = await another(context);
+    await selectSheet(left, "買い物");
+    const name = await left.evaluate(() => ({ ...sessionStorage }));
+    await writeAndClose(left, "・電車で足した");
+    // The browser opens the closed tab again: it goes by the name it had.
+    const again = await context.newPage();
+    await again.addInitScript((kept) => { for (const [key, value] of Object.entries(kept)) sessionStorage.setItem(key, value); }, name);
+    await again.goto("/");
+    await expect(editor(again)).toBeVisible({ timeout: 30_000 });
+    await writeAndClose(again, "・電車で書いた");
+    const two = await drafts(page);
+    expect(two.map(({ tabId }) => tabId)).toEqual([two[0]!.tabId, two[0]!.tabId]);
+    // Both sheets go on meanwhile, on pages that were open before.
+    await write(page, "・机で足した");
+    await saved(page);
+    await page.close();
+    await write(main, "・机で書いた");
+    await saved(main);
+    await main.close();
+
+    const next = await another(context);
+    await expect(question(next)).toContainText("一行目・電車で書いた");
+    await next.waitForTimeout(450);
+    await next.keyboard.press("Escape");
+    await expect(question(next)).toHaveCount(0);
+    await selectSheet(next, "買い物・机で足した");
+    await expect(question(next)).toContainText("・電車で足した");
+    // One of them is given up; the other one still waits on its own sheet.
+    await next.waitForTimeout(450);
+    await question(next).getByRole("button", { name: "破棄する" }).click();
+    await expect.poll(async () => (await drafts(next)).length).toBe(1);
+    await selectSheet(next, "メイン");
+    await openMore(next);
+    await row(next, "追加シートとして取り込む").click();
+    await expect(question(next)).toContainText("一行目・電車で書いた");
+  });
+
   test("spec: what the server has already is dropped without a word", async ({ page, context }) => {
     await register(page);
     await write(page, "一行目");

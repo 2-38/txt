@@ -7,7 +7,7 @@ import { inspect } from "node:util";
 import { describe, expect, it } from "vitest";
 
 import { ApiRequestError } from "../../apps/web/src/app/api.ts";
-import { linkBefore, LinkInDoubt, sendLink, ShareLinks } from "../../apps/web/src/app/share-links.ts";
+import { endLink, linkBefore, LinkInDoubt, sendLink, ShareLinks } from "../../apps/web/src/app/share-links.ts";
 
 const SHEET = "sheet-a";
 const settle = () => new Promise<void>((resolve) => { setTimeout(resolve); });
@@ -162,5 +162,20 @@ describe("a link whose answer was lost", () => {
     await expect(sendLink(LINK, async () => { throw refused; }, there("other"), 0)).rejects.toBe(refused);
     const broken = async (): Promise<never> => { throw new ApiRequestError(502, "HTTP_ERROR", "bad gateway"); };
     expect(await sendLink(LINK, broken, there("new"), 0)).toBe(LINK);
+  });
+
+  it("spec: turning a link off names it, so that a request that comes late does not end a newer one", async () => {
+    const sent: Array<string | undefined> = [];
+    const send = async (id?: string) => { sent.push(id); };
+    await endLink("read", async () => ({ modes: ["edit", "read"], ids: ["one", "two"] }), send);
+    expect(sent).toEqual(["two"]);
+    // There is none any more: that is what was asked for.
+    await endLink("read", async () => ({ modes: ["edit"], ids: ["one"] }), send);
+    expect(sent).toEqual(["two"]);
+    // A server of the version before does not name them.
+    await endLink("read", async () => ({ modes: ["read"] }), send);
+    expect(sent).toEqual(["two", undefined]);
+    await expect(endLink("read", lost, send)).rejects.toThrow("Failed to fetch");
+    expect(sent).toHaveLength(2);
   });
 });
