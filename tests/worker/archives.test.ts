@@ -789,4 +789,20 @@ describe("additional sheets and existing archive isolation", () => {
     expect(await recovery.json()).toMatchObject({ document: { revision: 1, referencedMediaIds: [mediaId] } });
   });
 
+  it("spec: tells the owner, and nobody else, which links there are: that is how a lost answer is made up for", async () => {
+    const owner = await seedActiveAccount();
+    const stranger = await seedActiveAccount();
+    const url = `${BASE}/api/v1/sheets/${crypto.randomUUID()}`;
+    const headers = { ...webHeaders, cookie: owner.cookie };
+    expect((await SELF.fetch(url, { method: "POST", headers, body: JSON.stringify(documentBody()) })).status).toBe(201);
+    const list = async (cookie: string) => SELF.fetch(`${url}/shares`, { headers: { cookie } });
+    expect(await (await list(owner.cookie)).json()).toEqual({ modes: [], ids: [] });
+    const links = [await prepareShareURL(BASE, new Uint8Array(32)), await prepareShareURL(BASE, new Uint8Array(32))];
+    for (const { id, publicKey } of links) {
+      expect((await SELF.fetch(`${url}/shares/read`, { method: "PUT", headers, body: JSON.stringify({ id, publicKey }) })).status).toBe(200);
+      // The one before it is gone.
+      expect(await (await list(owner.cookie)).json()).toEqual({ modes: ["read"], ids: [id] });
+    }
+    expect((await list(stranger.cookie)).status).toBe(404);
+  });
 });

@@ -326,6 +326,85 @@ test.describe("who stands in front of it", () => {
   });
 });
 
+test.describe("a file of the app that does not come", () => {
+  const WORKER = "**/assets/crypto-worker.*";
+  const NOT_THERE = "読み込めませんでした。通信を確認してください。データは変更していません。";
+
+  /** The editor is asked for by the running app; the other chunk is a part of its beginning. */
+  const editorFile = async (page: Page): Promise<string> => {
+    const html = await (await page.request.get("/")).text();
+    const app = await (await page.request.get(`/${/assets\/app\.[A-Z0-9]+\.js/.exec(html)![0]}`)).text();
+    return `**/assets/${/import\("\.\/(chunk\.[A-Z0-9]+\.js)"\)/.exec(app)![1]}`;
+  };
+
+  for (const file of ["the crypto worker", "the editor"]) {
+    for (const how of ["a release has replaced it", "the line has got stuck"]) {
+      test(`spec: ${file}, ${how}: the gate says so, and trying again opens the sheet without the passkey`, async ({ page }) => {
+        await register(page);
+        await write(page, "残る本文");
+        await synced(page);
+        const url = file === "the editor" ? await editorFile(page) : WORKER;
+        await page.route(url, (route) => how === "the line has got stuck" ? undefined : route.fulfill({ status: 404 }));
+        await page.reload();
+        await expect(page.locator("#gate-title")).toHaveText("開けませんでした", { timeout: 14_000 });
+        await expect(page.locator("#gate-body")).toHaveText(NOT_THERE);
+        await expect(page.locator("#gate-actions button")).toHaveText(["もう一度試す"]);
+        // Still without that file: the same words, and not another way in that cannot work either.
+        if (how === "a release has replaced it") {
+          await gateButton(page, "もう一度試す").click();
+          await page.waitForEvent("load");
+          await expect(page.locator("#gate-body")).toHaveText(NOT_THERE);
+        }
+        await page.unroute(url);
+        await page.evaluate(() => { navigator.credentials.get = () => Promise.reject(new Error("not needed")); });
+        await gateButton(page, "もう一度試す").click();
+        await expect(editor(page)).toHaveText("残る本文");
+        await expect(page.locator("#gate")).toBeHidden();
+      });
+    }
+  }
+
+  test("spec: it is said to a new person as well, after the recovery key", async ({ page }) => {
+    await installVirtualAuthenticator(page, { hasPrf: true });
+    await page.route(WORKER, (route) => route.fulfill({ status: 404 }));
+    await page.goto("/");
+    await registerViaOnboarding(page);
+    await expect(page.locator("#gate-body")).toHaveText(NOT_THERE);
+    await page.unroute(WORKER);
+    await gateButton(page, "もう一度試す").click();
+    await gateButton(page, "パスキーで開く").click();
+    await expect(editor(page)).toBeFocused();
+  });
+
+  test("spec: trying again without a connection leaves the gate where it is", async ({ page }) => {
+    await register(page);
+    await page.route(WORKER, (route) => route.abort());
+    await page.reload();
+    await expect(page.locator("#gate-body")).toHaveText(NOT_THERE);
+    await page.context().setOffline(true);
+    await gateButton(page, "もう一度試す").click();
+    await expect(page.locator("#gate-body")).toHaveText(NOT_THERE);
+    await expect(page.locator("#gate-actions")).toHaveJSProperty("inert", false);
+    await page.unroute(WORKER);
+    await page.context().setOffline(false);
+    await gateButton(page, "もう一度試す").click();
+    await expect(editor(page)).toBeFocused();
+  });
+
+  test("spec: a note that waits to be imported is not lost by trying again", async ({ page, baseURL }) => {
+    await register(page);
+    await page.route(WORKER, (route) => route.fulfill({ status: 404 }));
+    await page.goto(await createSheetLink(baseURL!, "週末の作業メモ"));
+    await page.locator("#link-import").click();
+    await expect(page.locator("#gate-body")).toHaveText(NOT_THERE);
+    await page.unroute(WORKER);
+    await gateButton(page, "もう一度試す").click();
+    await expect(page.locator("#link-text")).toHaveText("週末の作業メモ");
+    await page.locator("#link-import").click();
+    await expect(page.locator("#dialog")).toContainText("週末の作業メモ");
+  });
+});
+
 test.describe("nothing written is lost at the door", () => {
   test("spec: ending the session keeps what could not be synced and offers it at the next sign-in", async ({ page }) => {
     await register(page);

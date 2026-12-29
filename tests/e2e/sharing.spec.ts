@@ -186,6 +186,56 @@ for (const [way, leave] of [
   });
 }
 
+test("spec: when the answer to a new link is lost, the page asks which links there are, and shows it or says that it was not made", async ({ page, browser }) => {
+  await sharedSheet(page, "旅のしおり");
+  const old = await makeLink(page, "閲覧用");
+  const make = row(page, "閲覧用リンクを作成");
+  const again = tray(page).getByRole("button", { name: "再試行" });
+
+  // It never got there: said so, and the link before it goes on working.
+  await openShare(page);
+  await page.route(SHARES, fail);
+  await make.click();
+  await expect(tray(page).locator(".tray-failed")).toHaveText("リンクを作れませんでした。もう一度お試しください。");
+  await asGuest(browser, old, async (guest) => { await expect(editor(guest)).toHaveText("旅のしおり"); });
+
+  // It got there, but the answer did not come back: this is the link.
+  await page.unroute(SHARES);
+  await page.route(SHARES, async (route) => { await route.fetch(); await fail(route); });
+  await again.click();
+  const url = await field(page).inputValue();
+  expect(url).not.toBe(old);
+  await asGuest(browser, url, async (guest) => { await expect(editor(guest)).toHaveText("旅のしおり"); });
+  await asGuest(browser, old, async (guest) => { await expect(guest.getByText("共有シートを開けませんでした。")).toBeVisible(); });
+  await closeTray(page);
+});
+
+test("spec: a new link that nobody can ask about stays in doubt, and is the same one when it is found", async ({ page, browser }) => {
+  await sharedSheet(page, "旅のしおり");
+  const made: string[] = [];
+  await openShare(page);
+  await page.route(SHARES, async (route) => {
+    made.push((route.request().postDataJSON() as { id: string }).id);
+    await route.fetch();
+    await fail(route);
+  });
+  await page.route("**/api/v1/sheets/*/shares", fail);
+  await row(page, "共同編集用リンクを作成").click();
+  const said = tray(page).locator(".tray-failed");
+  await expect(said).toHaveText("リンクができたか、まだ確認できません。通信を確認してください。");
+  await page.unroute("**/api/v1/sheets/*/shares");
+  await page.waitForTimeout(450); // the same spot takes no second tap (§4.2)
+  await tray(page).getByRole("button", { name: "再試行" }).click();
+  const url = await field(page).inputValue();
+  expect(made).toHaveLength(1);
+  expect(url).toContain(made[0]);
+  await asGuest(browser, url, async (guest) => { await expect(guest.locator("#guest-mode")).toHaveText("共同編集"); });
+  await closeTray(page);
+  // What can be put back is known as well.
+  await openMore(page);
+  await expect(row(page, "共同編集の前に戻す")).toBeVisible();
+});
+
 test("spec: two links on their way are both shown, one after the other, and both work", async ({ page, browser }) => {
   await sharedSheet(page, "旅のしおり");
   await openShare(page);

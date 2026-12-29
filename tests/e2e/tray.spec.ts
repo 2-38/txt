@@ -571,8 +571,11 @@ test("spec: the bar stays on the keyboard while the page scrolls under it, and h
       await page.waitForTimeout(80);
       expect(await bar(), `moved by ${moved}`).toBe(508);
     }
-    // The keys are glass in Safari: the bar goes on behind them, the text does not.
-    expect(await page.evaluate(() => [520, 700, 840].map((y) => document.elementFromPoint(120, y)?.id))).toEqual(["controls", "controls", "controls"]);
+    // The keys are glass in Safari: the page behind them stays blank down to its lower edge.
+    expect(await page.evaluate(() => [510, 520, 700, 840].map((y) => document.elementFromPoint(120, y)?.id))).toEqual(Array(4).fill("below-bar"));
+    // Safari cuts off what is fixed at the edge of the layout viewport, except
+    // inside a layer of its own (seen on iOS 27; no test here shows the cut).
+    expect(await page.locator("#below-bar").evaluate((node) => getComputedStyle(node).willChange)).toBe("opacity");
     // On its side a phone shows about five lines: they are not given to the bar.
     await editor(page).press("Control+End");
     await keyboard(0);
@@ -584,7 +587,7 @@ test("spec: the bar stays on the keyboard while the page scrolls under it, and h
     expect(await page.evaluate(() => getSelection()!.getRangeAt(0).getBoundingClientRect().bottom)).toBeLessThanOrEqual(175 - 8);
     await keyboard(0);
     await expect.poll(bar).toBe(844);
-    expect(await page.evaluate(() => document.elementFromPoint(120, 700)?.id)).not.toBe("controls");
+    expect(await page.evaluate(() => document.elementFromPoint(120, 700)?.id)).not.toBe("below-bar");
   });
 });
 
@@ -626,6 +629,52 @@ test("spec: with the keyboard open the page can be read far from the line being 
       document.querySelector("#controls")!.getBoundingClientRect().top - getSelection()!.getRangeAt(0).getBoundingClientRect().bottom);
     await expect.poll(room).toBeGreaterThan(8);
     expect(await room()).toBeLessThan(100);
+  });
+});
+
+test("spec: the keyboard is not taken off twice from what the browser scrolls by itself", async ({ browser }) => {
+  await onPhone(browser, async (page) => {
+    const keyboard = await withKeyboard(page);
+    await register(page);
+    await editor(page).fill("港の朝");
+    const padding = () => page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).scrollPaddingBottom));
+    const before = await padding();
+    await editor(page).tap();
+    await keyboard(336);
+    await expect.poll(async () => (await page.locator("#controls").boundingBox())!.y).toBeLessThan(508);
+    // Safari counts this length from the edge of the keys. With the keyboard in
+    // it nothing was in sight, and each new line went to the top of the screen
+    // (seen on iOS 27; the browser here has no real keyboard to show it).
+    expect(await padding()).toBeLessThanOrEqual(before);
+  });
+});
+
+test("spec: the line being written is in sight when the browser moves the page too while the keyboard comes up", async ({ browser }) => {
+  await onPhone(browser, async (page) => {
+    const keyboard = await withKeyboard(page);
+    await register(page);
+    await editor(page).fill(Array.from({ length: 80 }, (_, index) => `行${index}`).join("\n"));
+    await editor(page).press("Control+End");
+    await page.evaluate(() => window.scrollTo(0, 0));
+    // Safari adds a scroll "by" to its own, which the page has not heard of yet; one "to" a place ends there.
+    await page.evaluate(() => {
+      const { scrollBy, scrollTo } = window;
+      let own = 0;
+      window.scrollBy = ((x: number, y: number) => {
+        scrollBy.call(window, x, y);
+        own = window.setTimeout(() => scrollBy.call(window, 0, 436), 30);
+      }) as typeof window.scrollBy;
+      window.scrollTo = ((x: number, y: number) => {
+        window.clearTimeout(own);
+        scrollTo.call(window, x, y);
+      }) as typeof window.scrollTo;
+    });
+    await keyboard(336);
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+    await page.waitForTimeout(100);
+    const line = await page.evaluate(() => getSelection()!.getRangeAt(0).getBoundingClientRect());
+    expect(line.top).toBeGreaterThan(0);
+    expect(line.bottom).toBeLessThan((await page.locator("#controls").boundingBox())!.y);
   });
 });
 

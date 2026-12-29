@@ -72,7 +72,7 @@ export function liftClearOf(bar: HTMLElement, line: DOMRect): number {
 }
 
 /** `onRise`: the keyboard has come up, perhaps over the line with the caret. */
-export function followKeyboard(bar: HTMLElement, layers: HTMLElement[], onRise: () => void): { leaves(): void } {
+export function followKeyboard(bar: HTMLElement, layers: HTMLElement[], onRise: () => void): { readonly isOpen: boolean; leaves(): void } {
   const viewport = window.visualViewport;
   const root = document.documentElement;
   let frame = 0;
@@ -98,9 +98,6 @@ export function followKeyboard(bar: HTMLElement, layers: HTMLElement[], onRise: 
     if (next !== lift) {
       lift = next;
       for (const layer of layers) layer.style.setProperty("--keyboard", `${lift}px`);
-      // For what the browser scrolls by itself. Not inherited, like the padding
-      // above: no new style for the text.
-      root.style.scrollPaddingBottom = lift > 0 ? `calc(var(--bar) + ${lift + CLEAR_PX}px)` : "";
     }
     // Not for a later change: size and lift also change while the page is
     // scrolled, and whoever reads another place must not be taken back.
@@ -126,6 +123,10 @@ export function followKeyboard(bar: HTMLElement, layers: HTMLElement[], onRise: 
     ask();
   }).observe(bar, { box: "border-box" });
   return {
+    /** Also while the page is zoomed in, where the bar does not stand on it. */
+    get isOpen() {
+      return viewport !== null && keyboardOpen(root.clientHeight, viewport.height * viewport.scale);
+    },
     /**
      * Something is about to take the focus, and with it the keyboard. Safari
      * tells the new size only once that has gone: until then a list would

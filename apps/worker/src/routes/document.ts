@@ -246,9 +246,10 @@ routes.get("/sheets/:id/shares", async (c) => {
   const { accountId } = await resolveDocumentReader(c, "");
   const sheet = await loadDocumentMeta(c.env, accountId, c.req.param("id"));
   if (!sheet) throw notFound("sheet not found");
-  const rows = await c.env.DB.prepare("SELECT mode FROM sheet_shares WHERE sheet_id = ?1")
-    .bind(sheet.id).all<{ mode: ShareMode }>();
-  return c.json({ modes: rows.results.map(({ mode }) => mode) });
+  const rows = await c.env.DB.prepare("SELECT id, mode FROM sheet_shares WHERE sheet_id = ?1")
+    .bind(sheet.id).all<{ id: string; mode: ShareMode }>();
+  // The ids tell an owner whose answer was lost whether a link was made. They open nothing: the key is in the link.
+  return c.json({ modes: rows.results.map(({ mode }) => mode), ids: rows.results.map(({ id }) => id) });
 });
 
 routes.get("/sheets/:id/recovery", async (c) => {

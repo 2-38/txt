@@ -17,7 +17,7 @@ import { randomBytes } from "../../../../packages/protocol/src/crypto.ts";
 import { mediaCipherLength } from "../../../../packages/protocol/src/crypto.ts";
 import { MEDIA_SIZE_LIMITS } from "../../../../packages/protocol/src/media-limits.ts";
 import type { MediaInfo, MediaKind } from "../../../../packages/protocol/src/document.ts";
-import { api, ApiRequestError } from "./api.ts";
+import { api, ApiRequestError, fetchOrGiveUp } from "./api.ts";
 import { t } from "./i18n.ts";
 import type { CryptoBridge } from "./crypto-bridge.ts";
 import { mediaKindForType, renderableMime } from "./media-types.ts";
@@ -123,7 +123,7 @@ async function uploadPart(mediaId: string, part: number, bytes: Uint8Array, sign
           signal.throwIfAborted();
           if (Date.now() >= busyDeadline) throw error;
           try {
-            const response = await fetch(`/api/v1/media/uploads/${encodeURIComponent(mediaId)}`, {
+            const response = await fetchOrGiveUp(`/api/v1/media/uploads/${encodeURIComponent(mediaId)}`, {
               method: "GET", credentials: "same-origin", signal,
             });
             signal.throwIfAborted();
@@ -272,7 +272,7 @@ export async function fetchDecrypted(options: {
 }): Promise<Blob> {
   const { mediaId, info, documentId, bridge } = options;
   const path = options.share ? sharedPath(options.share, mediaId) : `/api/v1/media/${encodeURIComponent(mediaId)}/cipher`;
-  const response = await fetch(path, {
+  const response = await fetchOrGiveUp(path, {
     headers: options.share ? await signedShareHeaders(options.share, "GET", path, new Headers()) : undefined,
     credentials: options.share ? "omit" : "same-origin",
   });

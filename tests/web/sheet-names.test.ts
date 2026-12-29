@@ -57,7 +57,7 @@ function harness(sheets: FakeSheet[]) {
       },
       listShareModes: async (id: string) => {
         await guard(`shares:${id}`);
-        return { modes: (sheets.find((entry) => entry.id === id)?.modes ?? []) as never[] };
+        return { modes: (sheets.find((entry) => entry.id === id)?.modes ?? []) as never[], ids: [] };
       },
     },
     openReader: () => {

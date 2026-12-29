@@ -6,7 +6,8 @@ import { inspect } from "node:util";
 
 import { describe, expect, it } from "vitest";
 
-import { ShareLinks } from "../../apps/web/src/app/share-links.ts";
+import { ApiRequestError } from "../../apps/web/src/app/api.ts";
+import { LinkInDoubt, sendLink, ShareLinks } from "../../apps/web/src/app/share-links.ts";
 
 const SHEET = "sheet-a";
 const settle = () => new Promise<void>((resolve) => { setTimeout(resolve); });
@@ -89,5 +90,35 @@ describe("links on their way", () => {
     const made = await links.publish(SHEET, "read", async () => ({ url: "https://txt.example/sheet/1#share-v1=key" }));
     expect(inspect(links, { depth: Infinity, showHidden: false })).not.toContain("share-v1");
     expect(links.works(SHEET, "read", made!)).toBe(true);
+  });
+});
+
+describe("a link whose answer was lost", () => {
+  const LINK = { id: "new", url: "https://txt.example/sheet/new#share-v1=key" };
+  const lost = async (): Promise<never> => { throw new TypeError("Failed to fetch"); };
+  const there = (...ids: string[]) => async () => ({ ids });
+
+  it("spec: is the link if the server has it, and is said not to be made if not", async () => {
+    expect(await sendLink(LINK, lost, there("other", "new"), 0)).toBe(LINK);
+    const missing = await sendLink(LINK, lost, there("other"), 0).catch((error: unknown) => error);
+    expect(missing).toBeInstanceOf(LinkInDoubt);
+    expect(missing).toMatchObject({ message: "リンクを作れませんでした。もう一度お試しください。", link: null });
+  });
+
+  it("spec: stays in doubt while nobody can be asked, and can be asked for again", async () => {
+    const doubt = await sendLink(LINK, lost, lost, 0).catch((error: unknown) => error) as LinkInDoubt<typeof LINK>;
+    expect(doubt.message).toBe("リンクができたか、まだ確認できません。通信を確認してください。");
+    expect(doubt.link).toBe(LINK);
+    let sent = 0;
+    expect(await sendLink(doubt.link!, null, there("new"), 0)).toBe(LINK);
+    expect(await sendLink(LINK, async () => { sent += 1; }, lost, 0)).toBe(LINK);
+    expect(sent).toBe(1); // an answer needs no second look
+  });
+
+  it("a refusal of the server is an answer, a breakdown of it is none", async () => {
+    const refused = new ApiRequestError(412, "PRECONDITION_FAILED", "sheet changed");
+    await expect(sendLink(LINK, async () => { throw refused; }, there("new"), 0)).rejects.toBe(refused);
+    const broken = async (): Promise<never> => { throw new ApiRequestError(502, "HTTP_ERROR", "bad gateway"); };
+    expect(await sendLink(LINK, broken, there("new"), 0)).toBe(LINK);
   });
 });

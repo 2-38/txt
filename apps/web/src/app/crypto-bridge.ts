@@ -8,6 +8,7 @@
 
 import type { DocumentModel } from "../../../../packages/protocol/src/document.ts";
 import type { ArchiveMeta, SheetContent } from "../../../../packages/protocol/src/archive.ts";
+import { AppFileError, inTime } from "./app-files.ts";
 import { trustedScriptUrl } from "./trusted-types.ts";
 
 interface EncryptedDocument {
@@ -31,6 +32,9 @@ export class CryptoBridge {
   private resolveUnlocked: (() => void) | null = null;
   private rejectUnlocked: ((reason: Error) => void) | null = null;
   private locked = false;
+  /** Whether the worker has answered once: until then an error is about its file. */
+  private runs = false;
+  private isMissing = false;
   /**
    * Media IDs dropped while repairing the last decrypted document (spec §8).
    * The load path re-saves the repaired model so every client sees a clean
@@ -48,13 +52,15 @@ export class CryptoBridge {
     this.unlocked.catch(() => undefined);
     this.worker.addEventListener("message", (event) => this.onMessage(event));
     this.worker.addEventListener("error", (event) => {
-      this.rejectUnlocked?.(new Error(event.message || "crypto worker failed"));
+      this.isMissing = !this.runs;
+      this.rejectUnlocked?.(this.isMissing ? new AppFileError() : new Error(event.message || "crypto worker failed"));
     });
   }
 
   private onMessage(event: MessageEvent): void {
     const data = event.data as Record<string, unknown>;
     const type = data.type as string;
+    this.runs = true;
     if (type === "unlocked") {
       this.resolveUnlocked?.();
       this.resolveUnlocked = null;
@@ -100,6 +106,7 @@ export class CryptoBridge {
     keyVersion: number;
   }): Promise<void> {
     if (this.locked) throw new Error("locked"); // as in request(): nobody would answer
+    if (this.isMissing) throw new AppFileError();
     // Each unlock replaces the previous pending promise: the worker answers
     // "unlocked" per message, so the waiter must be re-armed before sending.
     this.unlocked = new Promise((resolve, reject) => {
@@ -114,7 +121,12 @@ export class CryptoBridge {
       documentId: options.documentId,
       keyVersion: options.keyVersion,
     });
-    await this.unlocked;
+    try {
+      await inTime(this.unlocked);
+    } catch (error) {
+      this.isMissing = error instanceof AppFileError;
+      throw error;
+    }
   }
 
   /**

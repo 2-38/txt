@@ -43,11 +43,24 @@ async function register(page: Page): Promise<void> {
 }
 
 async function attach(page: Page, file: typeof ORANGE): Promise<void> {
-  const saved = page.waitForResponse((response) =>
-    /\/api\/v1\/(document|sheets\/[^/]+)$/.test(new URL(response.url()).pathname) &&
-    response.request().method() === "PUT" && response.status() === 200);
+  // The text typed just before is saved while the file is still on its way: only
+  // a save that was sent once the video stood in the text has the video in it.
+  const before = await video(page).count();
+  await page.evaluate((count) => {
+    Object.assign(window, { videosSaved: undefined });
+    const send = window.fetch;
+    window.fetch = async (input, init) => {
+      const hasVideo = document.querySelectorAll("#editor-host video").length > count;
+      const answer = await send(input, init);
+      if (hasVideo && init?.method === "PUT" && answer.ok && /\/api\/v1\/(document|sheets\/[^/]+)$/.test(String(input))) {
+        window.fetch = send;
+        Object.assign(window, { videosSaved: count + 1 });
+      }
+      return answer;
+    };
+  }, before);
   await page.locator("#file-input").setInputFiles(file);
-  await saved;
+  await page.waitForFunction((count) => (window as unknown as { videosSaved?: number }).videosSaved === count, before + 1);
 }
 
 interface Stills { asked: number; fail: number; held: Promise<void> | null; release: () => void }
@@ -410,6 +423,26 @@ test("spec: 再起動したService Workerからも絵を得て、ロックで絵
   await page.getByRole("button", { name: "パスキーで開く" }).click();
   await video(page).scrollIntoViewIfNeeded();
   await expect.poll(() => picture(page), { timeout: 30_000 }).toBe("orange");
+});
+
+test("spec: 移動の直後にまだ絵を描けなくても、少し待って最初の絵を見せる", async ({ page }) => {
+  // What Chromium does on a busy machine: it has moved to the place, and draws nothing for a moment.
+  await page.addInitScript(() => {
+    const { drawImage } = CanvasRenderingContext2D.prototype;
+    const asked = new Map<string, number>();
+    CanvasRenderingContext2D.prototype.drawImage = function (this: CanvasRenderingContext2D, ...values: unknown[]) {
+      const [source] = values;
+      if (source instanceof HTMLVideoElement) {
+        const place = `${source.src} ${source.currentTime}`;
+        if (!asked.has(place)) asked.set(place, performance.now());
+        if (performance.now() - asked.get(place)! < 60) return;
+      }
+      Reflect.apply(drawImage, this, values);
+    } as typeof drawImage;
+  });
+  await register(page);
+  await attach(page, ORANGE);
+  await expect.poll(() => picture(page), { timeout: 10_000 }).toBe("orange");
 });
 
 test("spec: 絵を出せない動画は、本文幅の静かな枠で示す", async ({ page }) => {

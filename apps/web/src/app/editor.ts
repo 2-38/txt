@@ -314,6 +314,10 @@ export class Editor {
       tr.setSelection(Selection.near(doc.resolve(view.posAtDOM(page.focusNode, page.focusOffset))));
     }
     view.dispatch(tr.scrollIntoView());
+    // To this place, and not by so much from wherever it is: Safari moves the
+    // page too while the keyboard comes up, and both together left it blank,
+    // past the end of the text.
+    window.scrollTo(window.scrollX, window.scrollY);
   }
 
   /** Replaces the whole document (initial load or explicit remote adoption). */

@@ -105,6 +105,50 @@ test("registers from the last slide and guides the first edit", async ({ page, c
   await expect(page.locator("#editor-host .ProseMirror")).toContainText("はじめの一行");
 });
 
+test("spec: a new person who puts the recovery key off sees the hints first, and then how to make a key", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await installVirtualAuthenticator(page, { hasPrf: true });
+  await page.goto(BASE);
+  await page.getByRole("button", { name: "はじめて使う" }).click();
+  await page.getByRole("button", { name: "スキップ" }).click();
+  await page.getByRole("button", { name: "パスキーを作成" }).click();
+  await page.locator("#dialog").getByRole("button", { name: "あとで" }).click();
+  const hints = page.locator("#coach .coach-bubble");
+  const notice = page.locator("#toast");
+  await expect(hints.first()).toBeVisible({ timeout: 30000 });
+  // Nothing lies on them, from the start and while they are read.
+  for (const wait of [0, 1500]) {
+    await page.waitForTimeout(wait);
+    expect(await notice.isVisible()).toBe(false);
+  }
+  await expect(hints).toHaveCount(2);
+  // The first letter puts the hints away; the words about 「その他」 follow what has just been pointed at.
+  await page.keyboard.type("は");
+  await expect(notice).toBeVisible();
+  await expect(notice).toHaveText("復旧キーの保存を確認できませんでした。「その他」の「パスキーとアカウント」から新しく作れます。");
+  await expect(page.locator("#coach")).toBeHidden();
+  await expect(page.locator("#editor-host .ProseMirror")).toBeFocused();
+});
+
+test("spec: a lock that comes before the hints are put away leaves no notice behind", async ({ page }) => {
+  await installVirtualAuthenticator(page, { hasPrf: true });
+  await page.goto(BASE);
+  await page.getByRole("button", { name: "はじめて使う" }).click();
+  await page.getByRole("button", { name: "スキップ" }).click();
+  await page.getByRole("button", { name: "パスキーを作成" }).click();
+  await page.locator("#dialog").getByRole("button", { name: "あとで" }).click();
+  await expect(page.locator("#coach .coach-bubble").first()).toBeVisible({ timeout: 30000 });
+  await page.evaluate(() => {
+    // Without a tap or a key, which would put the hints away first.
+    document.getElementById("more-button")!.click();
+    [...document.querySelectorAll<HTMLElement>("#tray .row")].find((row) => row.textContent?.includes("今すぐロック"))!.click();
+  });
+  await expect(page.locator("#gate-title")).toHaveText("ロックしました。");
+  await expect(page.locator("#coach")).toBeHidden();
+  await page.waitForTimeout(300);
+  expect(await page.locator("#toast").isVisible()).toBe(false);
+});
+
 test("organises 「その他」 as a list and replays the intro", async ({ page }) => {
   await installVirtualAuthenticator(page, { hasPrf: true });
   await page.goto(BASE);

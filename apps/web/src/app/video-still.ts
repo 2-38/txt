@@ -20,6 +20,8 @@ export interface VideoStill {
  */
 const LOOK_AT = [0.1, 1, 3];
 const TIMEOUT_MS = 20_000;
+/** On a busy machine Chromium says it has moved to a place a moment before it can draw it. */
+const DRAWS_WITHIN_MS = 500;
 /** So long the Service Worker may take to say what it has read. */
 const ANSWER_MS = 1_000;
 /** A file that was read and gave no picture is asked once more, not for ever. */
@@ -76,12 +78,15 @@ function next(video: HTMLVideoElement, event: string, signal: AbortSignal): Prom
   });
 }
 
-function isBlack(picture: HTMLCanvasElement): boolean {
+/** "nothing": no pixel was drawn at all, which is not a black picture. */
+function look(picture: HTMLCanvasElement): "nothing" | "black" | "picture" {
   const small = document.createElement("canvas");
   small.width = small.height = 16;
   const context = small.getContext("2d")!;
   context.drawImage(picture, 0, 0, 16, 16);
-  return context.getImageData(0, 0, 16, 16).data.every((value, index) => index % 4 === 3 || value < 32);
+  const { data } = context.getImageData(0, 0, 16, 16);
+  if (data.every((value) => value === 0)) return "nothing";
+  return data.every((value, index) => index % 4 === 3 || value < 32) ? "black" : "picture";
 }
 
 /**
@@ -118,9 +123,16 @@ export async function takeVideoStill(
         await reached;
         canvas.width = Math.round(width * scale);
         canvas.height = Math.round(height * scale);
-        canvas.getContext("2d")!.drawImage(video, 0, 0, canvas.width, canvas.height);
+        const until = performance.now() + DRAWS_WITHIN_MS;
+        let seen: ReturnType<typeof look>;
+        for (;;) {
+          canvas.getContext("2d")!.drawImage(video, 0, 0, canvas.width, canvas.height);
+          seen = look(canvas);
+          if (seen !== "nothing" || performance.now() >= until || signal.aborted) break;
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
         drawn = true;
-        if (!isBlack(canvas)) break;
+        if (seen === "picture") break;
       }
     } catch (error) {
       if (!drawn) throw error; // what was drawn so far is still worth showing

@@ -7,6 +7,8 @@
  */
 
 import type { ShareMode } from "../../../../packages/protocol/src/sheet-share.ts";
+import { ApiRequestError } from "./api.ts";
+import { t } from "./i18n.ts";
 import { SerialQueue } from "./serial-queue.ts";
 
 const kind = (sheetId: string, mode: ShareMode): string => `${sheetId}:${mode}`;
@@ -44,4 +46,42 @@ export class ShareLinks {
     const mark = this.marks.get(link);
     return mark !== undefined && this.last.get(kind(sheetId, mode)) === mark;
   }
+}
+
+/** No answer came to a new link. `link`: it may have been made all the same, and can be asked for again. */
+export class LinkInDoubt<Link> extends Error {
+  constructor(message: string, readonly link: Link | null) {
+    super(message);
+    this.name = "LinkInDoubt";
+  }
+}
+
+/** Until then a request whose answer was lost has arrived, or never will. */
+const ARRIVES_MS = 1_000;
+
+/**
+ * Sends a new link (`send`; null: it was sent before). Without an answer the
+ * server is asked which links there are: this one may have been made, and then
+ * the one before it is dead, while nobody but this page can tell the new one.
+ */
+export async function sendLink<Link extends { id: string }>(
+  link: Link, send: (() => Promise<unknown>) | null, list: () => Promise<{ ids: string[] }>, wait = ARRIVES_MS,
+): Promise<Link> {
+  if (send) {
+    try {
+      await send();
+      return link;
+    } catch (error) {
+      if (error instanceof ApiRequestError && error.status < 500) throw error; // refused: that is an answer
+    }
+    await new Promise((resolve) => { setTimeout(resolve, wait); });
+  }
+  let found: boolean;
+  try {
+    found = (await list()).ids.includes(link.id);
+  } catch {
+    throw new LinkInDoubt(t("リンクができたか、まだ確認できません。通信を確認してください。"), link);
+  }
+  if (!found) throw new LinkInDoubt<Link>(t("リンクを作れませんでした。もう一度お試しください。"), null);
+  return link;
 }

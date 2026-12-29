@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { uploadFile } from "../../apps/web/src/app/media.ts";
 import type { CryptoBridge } from "../../apps/web/src/app/crypto-bridge.ts";
 
@@ -6,6 +6,34 @@ const mediaId = "11111111-1111-4111-8111-111111111111";
 const documentId = "22222222-2222-4222-8222-222222222222";
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
 
+/** Parts go by XMLHttpRequest (their progress is watched); here it hands them to the stubbed `fetch` as well. */
+class PartRequest {
+  upload = {};
+  status = 0;
+  responseText = "";
+  onload?: () => void;
+  onerror?: () => void;
+  onloadend?: () => void;
+  private url = "";
+  private method = "";
+  private readonly headers: Record<string, string> = {};
+  private readonly controller = new AbortController();
+  open(method: string, url: string): void { Object.assign(this, { method, url }); }
+  setRequestHeader(name: string, value: string): void { this.headers[name] = value; }
+  abort(): void { this.controller.abort(); }
+  send(body: BodyInit): void {
+    void fetch(this.url, { method: this.method, headers: this.headers, body, signal: this.controller.signal })
+      .then(async (response) => {
+        this.responseText = await response.text();
+        this.status = response.status;
+        this.onload?.();
+      })
+      .catch(() => { if (!this.controller.signal.aborted) this.onerror?.(); })
+      .finally(() => this.onloadend?.());
+  }
+}
+
+beforeEach(() => { vi.stubGlobal("XMLHttpRequest", PartRequest); });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 function upload(signal = new AbortController().signal) {
@@ -220,7 +248,8 @@ describe("spec: 大容量転送の一時的なパート失敗", () => {
     expect(bodies[0]).toBe(bodies[1]);
     expect(encryptChunk).toHaveBeenCalledTimes(1);
     expect(polls).toBe(1);
-    expect(signals.every((signal) => signal === controller.signal)).toBe(true);
+    // Each can be stopped; that a stop reaches the one under way is tested below.
+    expect(signals.every((signal) => signal instanceof AbortSignal)).toBe(true);
   });
 
   it("spec: persistent PART_BUSY terminates with bounded retries using the same encrypted buffer", async () => {
@@ -291,8 +320,33 @@ describe("spec: 大容量転送の一時的なパート失敗", () => {
     const rejected = promise.catch((error: Error) => error);
     await partStarted;
     // REDでもハングせず、実際にsignal未配線であることを先に検出する。
-    expect(partSignal).toBe(controller.signal);
+    expect(partSignal).toBeInstanceOf(AbortSignal);
     controller.abort();
+    expect(partSignal!.aborted).toBe(true);
+    expect(await rejected).toMatchObject({ name: "AbortError" });
+  });
+
+  it("a stop reaches the question about a busy part as well", async () => {
+    const controller = new AbortController();
+    let pollSignal: AbortSignal | null | undefined;
+    let asked!: () => void;
+    const polling = new Promise<void>((resolve) => { asked = resolve; });
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/parts/1")) return json({ error: { code: "PART_BUSY" } }, 409);
+      if (init?.method === "GET") {
+        pollSignal = init.signal;
+        asked();
+        return new Promise<Response>((_resolve, reject) => {
+          init.signal?.addEventListener("abort", () => reject(init.signal!.reason), { once: true });
+        });
+      }
+      if (init?.method === "DELETE") return json({ ok: true });
+      return json({ mediaId, partCount: 1, partBytes: 8_388_736, cipherBytes: 48 }, 201);
+    }));
+    const rejected = upload(controller.signal).promise.catch((error: Error) => error);
+    await polling;
+    controller.abort();
+    expect(pollSignal!.aborted).toBe(true);
     expect(await rejected).toMatchObject({ name: "AbortError" });
   });
 });

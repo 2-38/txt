@@ -212,6 +212,10 @@ function harness(Queue: typeof SerialQueue = SerialQueue) {
     ...trayPages,
     elements, tray, performance,
     keyboard: { leaves: () => undefined },
+    // Nobody is writing here; where the caret goes needs a browser (e2e/questions.spec.ts).
+    editorHasFocus: () => false,
+    leaveText: () => undefined,
+    backToText: () => false,
     SerialQueue: Queue,
     document: fakeDocument,
     window: {

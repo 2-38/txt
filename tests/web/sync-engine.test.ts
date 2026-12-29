@@ -9,9 +9,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { DocumentModel } from "../../packages/protocol/src/document.ts";
 
-const draftStore = vi.hoisted(() => ({ saved: [] as string[], cleared: 0 }));
+const draftStore = vi.hoisted(() => ({ saved: [] as string[], mutationIds: [] as string[], cleared: 0, full: false }));
 vi.mock("../../apps/web/src/app/drafts.ts", () => ({
-  saveDraft: async (draft: { plaintextDocument: string }) => { draftStore.saved.push(draft.plaintextDocument); },
+  saveDraft: async (draft: { plaintextDocument: string; mutationIds: string[] }) => {
+    if (draftStore.full) throw new DOMException("full", "QuotaExceededError");
+    draftStore.saved.push(draft.plaintextDocument);
+    draftStore.mutationIds = draft.mutationIds;
+  },
   clearDraft: async () => { draftStore.cleared += 1; },
 }));
 
@@ -118,6 +122,7 @@ describe("SyncEngine", () => {
     vi.useFakeTimers();
     draftStore.saved.length = 0;
     draftStore.cleared = 0;
+    draftStore.full = false;
   });
   afterEach(() => {
     vi.useRealTimers();
@@ -1314,5 +1319,176 @@ describe("SyncEngine", () => {
     expect.soft(h.editor.text).toBe("v5");
     expect(server.text).toBe("v5");
     h.engine.stop();
+  });
+
+  it("spec: a save on a line that hangs is given up and sent again, under the same id", async () => {
+    vi.spyOn(api, "document").mockResolvedValue(notModified);
+    const bodies: string[] = [];
+    vi.stubGlobal("fetch", vi.fn((_url: string, init: RequestInit) => {
+      bodies.push(init.body as string);
+      if (bodies.length > 1) {
+        return Promise.resolve(new Response(JSON.stringify({ etag: etag(6), revision: 6, mutationId: "x", updatedAt: 0 }),
+          { headers: { "content-type": "application/json" } }));
+      }
+      return new Promise((_, reject) => init.signal!.addEventListener("abort", () => reject(init.signal!.reason)));
+    }));
+    const h = start({ revision: 5, text: "v5" });
+    h.type("typed where the line hangs");
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(bodies).toHaveLength(1);
+    expect(h.states.at(-1)).toBe("saving");
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(h.states).toContain("offline");
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1]).toBe(bodies[0]);
+    expect(h.states.at(-1)).toMatch(/^(saved|idle)$/);
+    h.engine.stop();
+  });
+
+  it("spec: it is never said to be on this device while the device refuses it, and what is true comes back by itself", async () => {
+    vi.spyOn(api, "document").mockResolvedValue(notModified);
+    const put = vi.spyOn(api, "putDocument").mockRejectedValue(new TypeError("Failed to fetch"));
+    draftStore.full = true;
+    const h = start({ revision: 5, text: "v5" });
+    h.type("nowhere but here");
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(put).toHaveBeenCalled();
+    expect(h.states.at(-1)).toBe("unstored");
+
+    draftStore.full = false; // there is room again; nobody types
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(draftStore.saved.at(-1)).toContain("nowhere but here");
+    expect(h.states.at(-1)).toMatch(/^(offline|saving)$/);
+
+    draftStore.full = true;
+    h.type("and some more");
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(h.states.at(-1)).toBe("unstored");
+    put.mockResolvedValue({ etag: etag(6), revision: 6, mutationId: "x", updatedAt: 0 });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.states.at(-1)).toMatch(/^(saved|idle)$/); // the server has it now
+    h.engine.stop();
+  });
+
+  it("spec: a device that refuses is no reason for alarm while the first save is on its way", async () => {
+    vi.spyOn(api, "document").mockResolvedValue(notModified);
+    let answer!: () => void;
+    vi.spyOn(api, "putDocument").mockImplementation(() => new Promise((resolve) => {
+      answer = () => resolve({ etag: etag(6), revision: 6, mutationId: "x", updatedAt: 0 });
+    }));
+    draftStore.full = true;
+    const h = start({ revision: 5, text: "v5" });
+    h.type("on its way");
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(h.states.at(-1)).toBe("saving");
+    answer();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(h.states.at(-1)).toMatch(/^(saved|idle)$/);
+    expect(h.states).not.toContain("unstored");
+    h.engine.stop();
+  });
+
+  it("spec: no notice speaks of a copy on this device that is not there", async () => {
+    vi.spyOn(api, "document").mockResolvedValue(notModified);
+    vi.spyOn(api, "putDocument");
+    draftStore.full = true;
+    const h = start({ revision: 5, text: "v5" });
+    h.type("x".repeat(1_100_000)); // over the limit: it is never sent
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(h.states.at(-1)).toBe("unstored:本文が上限（1MiB）を超えているため保存できません。文はこの画面にしかありません。閉じないでください。");
+    h.engine.stop();
+
+    vi.spyOn(api, "document").mockResolvedValue(serverCopy(2, "older", 2));
+    const back = start({ revision: 10, text: "v10" });
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(back.states.at(-1)).toContain("以前の版に戻されています");
+    expect(back.states.at(-1)).not.toContain("端末に退避しました");
+    draftStore.full = false;
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(back.states.at(-1)).toContain("端末に退避しました");
+    back.engine.stop();
+  });
+
+  it("spec: a draft whose save had arrived after all is no conflict with itself", async () => {
+    // The answer was lost and the tab closed; the draft names the save it was waiting for.
+    const mine = serverCopy(6, "v5 and more");
+    mine.data.mutationId = "in-flight";
+    vi.spyOn(api, "document").mockImplementation(async (known?: string) => known === etag(revision) ? notModified : mine);
+    let revision = 6;
+    vi.spyOn(api, "putDocument").mockImplementation(async (body, base) => {
+      if (base !== etag(6)) throw new ApiRequestError(412, "PRECONDITION_FAILED", "stale");
+      revision = 7;
+      return { etag: etag(7), revision: 7, mutationId: String(body.mutationId), updatedAt: 0 };
+    });
+    const h = start({ revision: 6, text: "v5 and more" });
+    const asked = vi.fn(async () => "keep-local");
+    (h.engine as unknown as { callbacks: { onConflict: () => Promise<string> } }).callbacks.onConflict = asked;
+    h.editor.text = "v5 and more, and the rest";
+    h.engine.setBaseFromDraft(etag(5), ["in-flight"]);
+    h.engine.noteCommittedChange();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(asked).not.toHaveBeenCalled();
+    expect(h.editor.text).toBe("v5 and more, and the rest");
+    expect(h.states.at(-1)).toMatch(/^(saved|idle)$/);
+    h.engine.stop();
+  });
+
+  it("spec: the draft names every unanswered save, hands them on when it is taken up, and drops them once one is answered", async () => {
+    vi.spyOn(api, "document").mockResolvedValue(notModified);
+    const sent: string[] = [];
+    const put = vi.spyOn(api, "putDocument").mockImplementation(async (body) => {
+      sent.push(String(body.mutationId));
+      throw new TypeError("network");
+    });
+    const first = start({ revision: 5, text: "v5" });
+    for (const text of ["v5 a", "v5 ab", "v5 abc"]) {
+      first.type(text);
+      await vi.advanceTimersByTimeAsync(4_000);
+    }
+    first.type("v5 abcd");
+    await first.engine.persistDraftNow();
+    const ids = [...new Set(sent)];
+    expect(ids.length).toBeGreaterThanOrEqual(3);
+    expect(draftStore.mutationIds).toEqual(ids);
+    first.engine.stop();
+
+    // Taken up elsewhere: stored again at once, before anything could be sent.
+    const second = start({ revision: 5, text: "v5" });
+    second.editor.text = "v5 abcd";
+    second.engine.setBaseFromDraft(etag(5), ids);
+    second.engine.noteCommittedChange();
+    await second.engine.persistDraftNow();
+    expect(draftStore.mutationIds).toEqual(ids);
+
+    put.mockImplementation(async (body) => ({ etag: etag(6), revision: 6, mutationId: String(body.mutationId), updatedAt: 0 }));
+    await vi.advanceTimersByTimeAsync(10_000);
+    second.type("v5 abcde");
+    await second.engine.persistDraftNow();
+    expect(draftStore.mutationIds).toEqual([]);
+    second.engine.stop();
+  });
+
+  it("spec: a draft with several unanswered saves is no conflict with itself, whichever arrived; another writer's copy still is", async () => {
+    for (const [arrived, conflicts] of [["one", 0], ["two", 0], ["foreign", 1]] as const) {
+      const copy = serverCopy(6, "v5 a");
+      copy.data.mutationId = arrived;
+      let current = 6;
+      vi.spyOn(api, "document").mockImplementation(async (known?: string) => known === etag(current) ? notModified : copy);
+      vi.spyOn(api, "putDocument").mockImplementation(async (body, base) => {
+        if (base !== etag(6)) throw new ApiRequestError(412, "PRECONDITION_FAILED", "stale");
+        current = 7;
+        return { etag: etag(7), revision: 7, mutationId: String(body.mutationId), updatedAt: 0 };
+      });
+      const h = start({ revision: 6, text: "v5 a" });
+      const asked = vi.fn(async () => "keep-local");
+      (h.engine as unknown as { callbacks: { onConflict: () => Promise<string> } }).callbacks.onConflict = asked;
+      h.editor.text = "v5 abc";
+      h.engine.setBaseFromDraft(etag(5), ["one", "two"]);
+      h.engine.noteCommittedChange();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(asked).toHaveBeenCalledTimes(conflicts);
+      expect(h.editor.text).toBe("v5 abc");
+      h.engine.stop();
+    }
   });
 });
