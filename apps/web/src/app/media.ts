@@ -221,6 +221,8 @@ interface HeldRoom {
   request: UploadRequest;
   /** Unknown while its start has not been answered. */
   mediaId?: string;
+  /** While the server is being asked for it. */
+  returning?: Promise<void>;
 }
 const heldRoom = new Set<HeldRoom>();
 
@@ -262,19 +264,27 @@ async function isReleased(mediaId: string): Promise<boolean> {
   }
 }
 
-/** Gives the room of one upload back; until the server has done so it is remembered, for the next file. */
-async function giveBack(held: HeldRoom): Promise<void> {
-  heldRoom.delete(held);
+/** Whether the room of one upload is given back. */
+async function askForRoom(held: HeldRoom): Promise<boolean> {
   if (held.mediaId === undefined) {
     try {
       held.mediaId = (await api.startUpload(...held.request)).mediaId;
     } catch (error) {
-      const isRefused = error instanceof ApiRequestError && !isTransient(error) && error.status !== 401 && error.status !== 403;
-      if (!isRefused) heldRoom.add(held);
-      return;
+      // Refused: there is none. Without an answer, or a session, nobody knows.
+      return error instanceof ApiRequestError && !isTransient(error) && error.status !== 401 && error.status !== 403;
     }
   }
-  if (!await isReleased(held.mediaId)) heldRoom.add(held);
+  return isReleased(held.mediaId);
+}
+
+/** Remembered until the server has given it back, for the next file. Who asks meanwhile waits for the same answer. */
+function giveBack(held: HeldRoom): Promise<void> {
+  heldRoom.add(held);
+  held.returning ??= askForRoom(held).then((isFree) => {
+    held.returning = undefined;
+    if (isFree) heldRoom.delete(held);
+  });
+  return held.returning;
 }
 
 /**

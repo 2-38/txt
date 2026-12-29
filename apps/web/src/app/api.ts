@@ -443,8 +443,9 @@ class ApiClient {
     return this.request<{ id: string }>(this.documentPath(id), { method: "POST", json: payload });
   }
 
+  /** Not given up: arriving late it would undo what was chosen since. */
   setSheetHidden(id: string, hidden: boolean) {
-    return this.request<{ ok: boolean }>(this.documentPath(id), { method: "PATCH", json: { hidden } });
+    return this.request<{ ok: boolean }>(this.documentPath(id), { method: "PATCH", json: { hidden }, untilAnswered: true });
   }
 
   /** `ids`: missing in the answer of a server of the version before. */

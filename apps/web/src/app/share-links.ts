@@ -55,7 +55,7 @@ export class ShareLinks {
   }
 }
 
-/** No answer came about a link, and nobody can be asked. `link`: a new one that may have been made all the same, and can be asked for again. */
+/** What became of a link is not known, or not what was asked for. `link`: a new one that may have been made all the same, and can be asked for again. */
 export class LinkInDoubt<Link> extends Error {
   constructor(message: string, readonly link: Link | null) {
     super(message);
@@ -88,15 +88,18 @@ export async function endLink(
 ): Promise<void> {
   const id = await linkBefore(mode, list);
   if (id === null) return;
+  // Not everything is off, but the link that was named is dead, or may be.
+  const inDoubt = (): LinkInDoubt<null> => new LinkInDoubt(t("リンクを無効にできませんでした。通信を確認してください。"), null);
   try {
     await send(id);
   } catch (error) {
-    if (error instanceof ApiRequestError && error.status < 500) throw error; // refused: that is an answer
+    if (error instanceof ApiRequestError && error.status < 500) {
+      throw error.status === 412 ? inDoubt() : error; // refused: that is an answer
+    }
     await new Promise((resolve) => { setTimeout(resolve, wait); });
-    const { modes } = await list().catch(() => {
-      throw new LinkInDoubt(t("リンクを無効にできませんでした。通信を確認してください。"), null);
-    });
-    if (modes.includes(mode)) throw error; // also when it is another one by now
+    const { modes, ids } = await list().catch(() => { throw inDoubt(); });
+    if (!modes.includes(mode)) return;
+    throw id !== undefined && ids && !ids.includes(id) ? inDoubt() : error;
   }
 }
 

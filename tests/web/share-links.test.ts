@@ -185,7 +185,7 @@ describe("a link whose answer was lost", () => {
     await endLink("read", list, async () => { ids = []; return lost(); }, 0);
     // Another one has taken its place: the sheet can still be read with a link.
     ids = ["one"];
-    await expect(endLink("read", list, async () => { ids = ["two"]; return lost(); }, 0)).rejects.toThrow("Failed to fetch");
+    await expect(endLink("read", list, async () => { ids = ["two"]; return lost(); }, 0)).rejects.toBeInstanceOf(LinkInDoubt);
     // It is still there: nothing was done.
     ids = ["one"];
     const failed = await endLink("read", list, lost, 0).catch((error: unknown) => error);
@@ -193,8 +193,10 @@ describe("a link whose answer was lost", () => {
     // The server refuses: that is an answer.
     const refused = new ApiRequestError(412, "PRECONDITION_FAILED", "links changed");
     let looks = 0;
-    await expect(endLink("read", async () => { looks += 1; return list(); }, async () => { throw refused; }, 0)).rejects.toBe(refused);
+    await expect(endLink("read", async () => { looks += 1; return list(); }, async () => { throw refused; }, 0)).rejects.toBeInstanceOf(LinkInDoubt);
     expect(looks).toBe(1);
+    const invalid = new ApiRequestError(422, "UNPROCESSABLE", "invalid share");
+    await expect(endLink("read", list, async () => { throw invalid; }, 0)).rejects.toBe(invalid);
 
     const links = new ShareLinks();
     const made = await links.publish(SHEET, "read", async () => ({ url: "read" }));
@@ -206,5 +208,12 @@ describe("a link whose answer was lost", () => {
     expect(links.works(SHEET, "read", made!)).toBe(true);
     expect(await end(lost)).toBeInstanceOf(LinkInDoubt);
     expect(links.works(SHEET, "read", made!)).toBe(false);
+    // Another one has taken its place: not everything is off, but this one is dead.
+    const next = await links.publish(SHEET, "read", async () => ({ url: "next" }));
+    expect(await end(async () => ({ modes: ["read"], ids: ["two"] }))).toBeInstanceOf(LinkInDoubt);
+    expect(links.works(SHEET, "read", next!)).toBe(false);
+    const last = await links.publish(SHEET, "read", async () => ({ url: "last" }));
+    await expect(links.end(SHEET, ["read"], () => endLink("read", list, async () => { throw refused; }, 0))).rejects.toBeInstanceOf(LinkInDoubt);
+    expect(links.works(SHEET, "read", last!)).toBe(false);
   });
 });

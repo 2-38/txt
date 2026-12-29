@@ -693,4 +693,46 @@ describe("spec: the room of an upload that was cancelled", () => {
     server.isEarlier = false; // the new one can clean up
     expect(await next()).not.toBe("ApiRequestError");
   });
+
+  it("is waited for by every file that comes meanwhile", async () => {
+    vi.useFakeTimers();
+    const server = serverOfUploads();
+    const answer = vi.mocked(fetch).getMockImplementation()!;
+    let arrive!: () => void;
+    let held = new Promise<void>((resolve) => { arrive = resolve; });
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      if (init?.method === "DELETE") await held;
+      return answer(url, init);
+    });
+    server.room = 1;
+    // While it is being cancelled another file is chosen.
+    const controller = new AbortController();
+    server.firstState = "creating";
+    const first = outcome(upload(controller.signal).promise);
+    await vi.advanceTimersByTimeAsync(500);
+    controller.abort();
+    await vi.advanceTimersByTimeAsync(100);
+    server.firstState = "uploading";
+    const second = outcome(upload().promise);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(server.log).toEqual(["start"]);
+    server.failures = 1;
+    arrive();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await first).toBe("AbortError");
+    expect(await second).toBe("ApiRequestError"); // the clean-up failed
+    expect(server.log).toEqual(["start", "cancel", "start"]);
+
+    // Two files ask for it back at once: it is asked for once, and both go on.
+    server.room = 2;
+    server.log.length = 0;
+    held = new Promise<void>((resolve) => { arrive = resolve; });
+    const both = [outcome(upload().promise), outcome(upload().promise)];
+    await vi.advanceTimersByTimeAsync(100);
+    expect(server.log).toEqual([]);
+    arrive();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await Promise.all(both)).not.toContain("ApiRequestError");
+    expect(server.log.filter((step) => step === "cancel")).toHaveLength(1);
+  });
 });

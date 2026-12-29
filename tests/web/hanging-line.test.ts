@@ -112,7 +112,7 @@ describe("a request that is never answered", () => {
     for (const request of [
       () => api.registerVerify({}), () => api.bootstrap({}), () => api.credentialAddVerify({}), () => api.credentialActivate({}),
       () => api.rotateRecovery({}), () => api.recoveryComplete({}), () => api.deleteAccount("id"),
-      () => api.restoreSheet("sheet", '"e"', "mutation", {}),
+      () => api.restoreSheet("sheet", '"e"', "mutation", {}), () => api.setSheetHidden("sheet", true),
     ]) expect(await outcome(request(), 120_000)).toBe("waiting");
   });
 

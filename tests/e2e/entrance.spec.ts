@@ -372,10 +372,17 @@ test.describe("a file of the app that does not come", () => {
           await expect(page.locator("#gate-body")).toHaveText(NOT_THERE);
         }
         await page.unroute(url);
-        await page.evaluate(() => { navigator.credentials.get = () => Promise.reject(new Error("not needed")); });
+        // For the page after the reload, which is the one that must not ask.
+        await page.addInitScript(() => {
+          navigator.credentials.get = () => {
+            sessionStorage.setItem("test-asked", "1");
+            return Promise.reject(new Error("not needed"));
+          };
+        });
         await gateButton(page, "もう一度試す").click();
         await expect(editor(page)).toHaveText("残る本文");
         await expect(page.locator("#gate")).toBeHidden();
+        expect(await page.evaluate(() => sessionStorage.getItem("test-asked"))).toBeNull();
       });
     }
   }
