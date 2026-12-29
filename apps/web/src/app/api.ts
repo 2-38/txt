@@ -454,8 +454,11 @@ class ApiClient {
     return this.request<LinkList & { modes: ShareMode[] }>(`${this.documentPath(id)}/shares`);
   }
 
+  /** Without a name for the one before it, this one ends whichever link is there when it arrives: also one that was made since. */
   publishShare(id: string, mode: ShareMode, key: { id: string; publicKey: string } & LinkBefore, etag?: string) {
-    return this.request<{ ok: boolean }>(`${this.documentPath(id)}/shares/${mode}`, { method: "PUT", json: key, headers: etag ? { "if-match": etag } : undefined });
+    return this.request<{ ok: boolean }>(`${this.documentPath(id)}/shares/${mode}`, {
+      method: "PUT", json: key, headers: etag ? { "if-match": etag } : undefined, untilAnswered: key.replaces === undefined,
+    });
   }
 
   sheetRecovery(id: string) {
@@ -471,9 +474,10 @@ class ApiClient {
     });
   }
 
+  /** Without a name it ends whichever link is there when it arrives, like above. */
   revokeShare(id: string, mode: ShareMode, link?: string) {
     const named = link === undefined ? "" : `?link=${encodeURIComponent(link)}`;
-    return this.request<{ ok: boolean }>(`${this.documentPath(id)}/shares/${mode}${named}`, { method: "DELETE" });
+    return this.request<{ ok: boolean }>(`${this.documentPath(id)}/shares/${mode}${named}`, { method: "DELETE", untilAnswered: link === undefined });
   }
 
   /* archives */

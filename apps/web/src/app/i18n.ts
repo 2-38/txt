@@ -218,6 +218,10 @@ const EN: Record<string, string> = {
   "この端末では {date} までパスキーなしで開けます。": "This device opens without a passkey until {date}.",
   "次回はパスキーが必要です。": "You'll need your passkey next time.",
   ログアウト: "Log out",
+  "ログアウトを確認できませんでした。": "Couldn't confirm the logout.",
+  "このページは閉じましたが、サーバーではまだログインしたままかもしれません。通信を確認して、もう一度お試しください。":
+    "This page is locked, but the server may still count you as logged in. Check your connection and try again.",
+  もう一度ログアウト: "Log out again",
   パスキーとログイン状況: "Passkeys and logins",
   パスキー: "Passkeys",
   "パスキー {number}": "Passkey {number}",

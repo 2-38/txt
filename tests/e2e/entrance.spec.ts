@@ -476,6 +476,58 @@ test.describe("nothing written is lost at the door", () => {
     await expect(editor(page)).toHaveText("同期できた行・画面にしかない行");
   });
 
+  test("spec: logging out that is not confirmed protects this device, says so, and can be tried again", async ({ page }) => {
+    const SESSION = "**/api/v1/session";
+    const isLoggedIn = () => page.evaluate(async () => (await fetch("/api/v1/session")).status === 200);
+    await register(page);
+    await write(page, "同期できた行");
+    await synced(page);
+    await page.route("**/api/v1/document", (route) =>
+      route.request().method() === "PUT" ? route.abort("internetdisconnected") : route.continue());
+    await write(page, "・まだ届いていない行");
+    let how: "lost" | "broken" = "lost";
+    await page.route(SESSION, (route) => {
+      if (route.request().method() !== "DELETE") return route.fallback();
+      return how === "lost" ? route.abort("internetdisconnected") : route.fulfill({ status: 503, json: { error: { code: "DOWN", message: "down" } } });
+    });
+    await choose(page, "ログアウト");
+    await expect(page.locator("#gate-title")).toHaveText("ログアウトを確認できませんでした。");
+    await expect(editor(page)).toHaveText("");
+    expect(await page.evaluate(() => (window as unknown as { __txtDebug: { state: { unlocked: unknown } } }).__txtDebug.state.unlocked)).toBeNull();
+    expect(await isLoggedIn()).toBe(true);
+    // Once more without an answer: it is still not taken for done.
+    how = "broken";
+    await gateButton(page, "もう一度ログアウト").click();
+    await expect(status(page)).toHaveText("");
+    await expect(page.locator("#gate-title")).toHaveText("ログアウトを確認できませんでした。");
+    expect(await isLoggedIn()).toBe(true);
+
+    await page.unroute(SESSION);
+    await gateButton(page, "もう一度ログアウト").click();
+    await expect(gateButton(page, "もう一度ログアウト")).toHaveCount(0);
+    await expect(gateButton(page, "パスキーで開く")).toBeVisible();
+    expect(await isLoggedIn()).toBe(false);
+    await page.unroute("**/api/v1/document");
+    await gateButton(page, "パスキーで開く").click();
+    await page.getByRole("button", { name: "採用する" }).click();
+    await expect(editor(page)).toHaveText("同期できた行・まだ届いていない行");
+  });
+
+  test("spec: the owner can go on instead of logging out again, and a session that is gone already is over", async ({ page }) => {
+    await register(page);
+    await write(page, "書いてすぐ終了する");
+    await page.route("**/api/v1/session", (route) => route.request().method() === "DELETE" ? route.abort() : route.fallback());
+    await choose(page, "ログアウト");
+    await expect(gateButton(page, "もう一度ログアウト")).toBeVisible();
+    await gateButton(page, "パスキーで開く").click();
+    await expect(editor(page)).toHaveText("書いてすぐ終了する");
+    await page.unroute("**/api/v1/session");
+    await page.evaluate(() => fetch("/api/v1/session", { method: "DELETE", headers: { "x-txt-request": "1" } }));
+    await choose(page, "ログアウト");
+    await expect(gateButton(page, "パスキーで開く")).toBeVisible();
+    await expect(gateButton(page, "もう一度ログアウト")).toHaveCount(0);
+  });
+
   test("spec: a lock asks before it takes away text that is nowhere else", async ({ page }) => {
     await register(page);
     await write(page, "同期できた行");

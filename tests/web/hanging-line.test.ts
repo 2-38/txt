@@ -33,6 +33,9 @@ describe("a request that is never answered", () => {
     ["the document", () => api.document('"e"')],
     ["the list of sheets", () => api.sheets()],
     ["the session", () => api.session()],
+    ["logging out", () => api.endSession()],
+    ["a link that names the one before it", () => api.publishShare("sheet", "read", { id: "new", publicKey: "key", replaces: null, ended: 0 })],
+    ["turning off a link by its name", () => api.revokeShare("sheet", "read", "link")],
   ])("spec: %s is given up like one without a connection", async (_, request) => {
     vi.stubGlobal("fetch", vi.fn((_url: string, init?: RequestInit) => never(init)));
     const ended = await outcome(request(), 60_000);
@@ -113,6 +116,8 @@ describe("a request that is never answered", () => {
       () => api.registerVerify({}), () => api.bootstrap({}), () => api.credentialAddVerify({}), () => api.credentialActivate({}),
       () => api.rotateRecovery({}), () => api.recoveryComplete({}), () => api.deleteAccount("id"),
       () => api.restoreSheet("sheet", '"e"', "mutation", {}), () => api.setSheetHidden("sheet", true),
+      // A server of the version before is told no names: arriving late, these would end a link made since.
+      () => api.publishShare("sheet", "read", { id: "new", publicKey: "key" }), () => api.revokeShare("sheet", "read"),
     ]) expect(await outcome(request(), 120_000)).toBe("waiting");
   });
 

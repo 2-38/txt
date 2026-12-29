@@ -1769,12 +1769,12 @@ function releaseSession(): void {
   state.editor?.replaceDocument({ schemaVersion: 1, blocks: [{ id: crypto.randomUUID(), type: "text", text: "" }], media: {} });
 }
 
-/** Locks the page; `title` says what happened, the words below it how to go on. */
-function lockVault(title: string): void {
+/** Locks the page; `title` says what happened, the words below it how to go on (`gate`: other ones). */
+function lockVault(title: string, gate?: () => void): void {
   if (!state.unlocked) return;
   if (state.editor && !state.editor.isSafePoint()) {
     // Never force-commit marked text on lock; retry shortly instead (§9.6).
-    window.setTimeout(() => lockVault(title), 1500);
+    window.setTimeout(() => lockVault(title, gate), 1500);
     return;
   }
   dismissCoach?.();
@@ -1788,6 +1788,10 @@ function lockVault(title: string): void {
     if (generation === state.sessionGeneration) releaseTab();
   });
   releaseSession();
+  if (gate) {
+    gate();
+    return;
+  }
   showGate({
     title,
     body: t("暗号化された内容を開くため、パスキーを確認します。"),
@@ -3384,6 +3388,36 @@ async function rotateRecovery(): Promise<void> {
   }
 }
 
+/** false: the server has not said so. This browser may still be logged in. */
+async function isLoggedOut(): Promise<boolean> {
+  try {
+    await api.endSession();
+    return true;
+  } catch (error) {
+    return error instanceof ApiRequestError && error.status === 401; // it was over already
+  }
+}
+
+/** The page is locked by now. What was not sent is on this device, encrypted, as after any lock. */
+function showLogoutInDoubt(): void {
+  showGate({
+    title: t("ログアウトを確認できませんでした。"),
+    body: t("このページは閉じましたが、サーバーではまだログインしたままかもしれません。通信を確認して、もう一度お試しください。"),
+    actions: [
+      {
+        label: t("もう一度ログアウト"),
+        onClick: async () => {
+          waitAtGate(t("読み込み中"));
+          if (await isLoggedOut()) window.location.reload();
+          else showLogoutInDoubt();
+        },
+      },
+      { label: t("パスキーで開く"), primary: false, onClick: () => void unlockFlow() },
+    ],
+    error: true,
+  });
+}
+
 async function endSession(): Promise<void> {
   if (!state.unlocked) return;
   const { accountId } = state.unlocked;
@@ -3408,8 +3442,12 @@ async function endSession(): Promise<void> {
     toast(t("操作を完了できませんでした。"));
     return;
   }
-  await api.endSession().catch(() => undefined);
+  const isOver = await isLoggedOut();
   await forgetKeptVaultKey(accountId).catch(() => undefined); // kept again in the meantime
+  if (!isOver) {
+    lockVault("", showLogoutInDoubt);
+    return;
+  }
   forgetSheetNames();
   state.sessionGeneration += 1;
   serviceWorkerBridge?.reset();
