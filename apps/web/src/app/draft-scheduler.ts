@@ -58,6 +58,11 @@ export class DraftScheduler {
     return this.failed;
   }
 
+  /** The device has the text as it is at this moment, and nothing is being written. */
+  get isStored(): boolean {
+    return !this.failed && !this.dirty && this.pending === null && this.draining === null;
+  }
+
   /** A committed change happened; persist it within one window. */
   noteChange(): void {
     this.cancelled = false;

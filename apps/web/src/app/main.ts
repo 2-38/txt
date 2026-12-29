@@ -2629,12 +2629,11 @@ async function deleteArchive(archiveId: string): Promise<void> {
 const preparing = new Set<string>();
 
 /**
- * Resolves once no recovery-key rotation is still on its way to the dialog
- * queue: every rotation that was started has either failed or has asked for
- * the dialog that shows its new key. (Whether that dialog has been answered
- * is `dialogQueue.whenIdle()`'s business.)
+ * Recovery-key rotations that are still on their way to the dialog queue: they
+ * have neither failed nor asked for the dialog that shows the new key.
+ * (Whether that dialog has been answered is the queue's business.)
  */
-let rotationsAnnounced: Promise<unknown> = Promise.resolve();
+let rotationsUnderWay = 0;
 
 /**
  * Runs what an action does before it shows its dialog — reading a list,
@@ -3376,9 +3375,12 @@ async function addAnotherPasskey(): Promise<void> {
 async function rotateRecovery(): Promise<void> {
   if (!state.unlocked) return;
   const { vaultKey, accountId } = state.unlocked;
-  let announce!: () => void;
-  const announced = new Promise<void>((resolve) => { announce = resolve; });
-  rotationsAnnounced = Promise.all([rotationsAnnounced, announced]);
+  let isAnnounced = false;
+  const announce = (): void => {
+    if (!isAnnounced) rotationsUnderWay -= 1;
+    isAnnounced = true;
+  };
+  rotationsUnderWay += 1;
   try {
     const rotated = await prepareOnce("rotate-recovery", () => rotateRecoveryKey({ vaultKey, accountId }));
     if (rotated) {
@@ -3415,8 +3417,9 @@ function showLogoutInDoubt(note = ""): void {
         label: t("もう一度ログアウト"),
         onClick: async () => {
           waitAtGate(t("読み込み中"));
-          if (await isLoggedOut()) window.location.reload();
-          else showLogoutInDoubt();
+          if (!await isLoggedOut()) return showLogoutInDoubt();
+          await questionsAnswered();
+          window.location.reload();
         },
       },
       { label: t("パスキーで開く"), primary: false, onClick: () => void unlockFlow() },
@@ -3433,6 +3436,23 @@ function isOpeningAgain(): boolean {
 }
 
 /**
+ * Something has to be answered first, or a new recovery key is on its way,
+ * which nobody could see again. A list, or a new link, is not a question: it
+ * goes with the page.
+ */
+function isAsking(): boolean {
+  return rotationsUnderWay > 0 || (!dialogQueue.isIdle && !(tray.isOpen && !dialogQueue.isWaiting));
+}
+
+/** Resolves when nothing has to be answered; a list that stands before a question makes room for it. */
+async function questionsAnswered(): Promise<void> {
+  while (isAsking()) {
+    if (tray.isOpen && dialogQueue.isWaiting) tray.cut();
+    await Promise.race([dialogQueue.isIdle ? pause(50) : dialogQueue.whenIdle(), pause(50)]);
+  }
+}
+
+/**
  * Whether the page of `vault` can close without taking text away: all that is
  * on it by now is on this device, or it is closed already. A conversion, a
  * sheet that is coming up and a question that is open are waited for, and what
@@ -3440,10 +3460,15 @@ function isOpeningAgain(): boolean {
  * what the caller does next, as long as that is not put off.
  */
 async function isTextKept(vault: UnlockedVault): Promise<boolean> {
+  // Locked meanwhile, a new recovery key still has to be seen; opened again, all is that visit's.
   const isBusy = (): boolean => state.switchingSheet === true ||
-    (state.unlocked === vault && !(dialogQueue.isIdle && (state.editor?.isSafePoint() ?? true)));
+    ((state.unlocked === vault || !state.unlocked) && isAsking()) ||
+    (state.unlocked === vault && !(state.editor?.isSafePoint() ?? true));
   for (;;) {
-    while (isBusy()) await pause(50);
+    while (isBusy()) {
+      await pause(50);
+      if (state.unlocked === vault || !state.unlocked) await questionsAnswered();
+    }
     const { sync } = state;
     if (state.unlocked !== vault || !sync) return true;
     const isStored = await sync.persistDraftNow();
@@ -3454,7 +3479,7 @@ async function isTextKept(vault: UnlockedVault): Promise<boolean> {
 
 /** The text is on this screen only, so the page stays open after a logout: what became of that, and what to do. */
 async function tellPageStays(isOver: boolean): Promise<void> {
-  await showDialog({
+  const told = showDialog({
     title: isOver ? t("ログアウトしましたが、このページは開いたままです") : t("ログアウトを確認できませんでした。"),
     body: isOver
       ? t("送信も、この端末への保存もできなかった文があります。ページを閉じると、この文は消えます。端末に保存できるようになったら、もう一度ログアウトしてください。")
@@ -3462,6 +3487,8 @@ async function tellPageStays(isOver: boolean): Promise<void> {
     actions: [{ label: t("ページに戻る"), value: "back" }],
     unasked: true,
   });
+  if (tray.isOpen) tray.cut(); // it would keep this waiting
+  await told;
 }
 
 async function endSession(): Promise<void> {
@@ -3475,8 +3502,7 @@ async function endSession(): Promise<void> {
   // key that has already replaced the old one, or is about to (a rotation
   // whose request is still on its way). The reload below would take it
   // off the screen before anyone has seen it.
-  await rotationsAnnounced;
-  await dialogQueue.whenIdle();
+  await questionsAnswered();
   // What is not synced yet is sent while the session still works. What
   // cannot be sent stays here encrypted, for its owner to take up after the
   // next sign-in (spec §6.4); the sync engine drops the draft of a save
@@ -3496,8 +3522,10 @@ async function endSession(): Promise<void> {
     return;
   }
   const isOver = await isLoggedOut();
+  while (state.switchingSheet) await pause(50);
   if (isAnotherVisit()) return;
-  await forgetKeptVaultKey(accountId).catch(() => undefined); // kept again in the meantime
+  // Kept again in the meantime. A page that is locked has forgotten it, and a visit that is just beginning keeps its own.
+  if (state.unlocked) await forgetKeptVaultKey(accountId).catch(() => undefined);
   // The page could be used while the answer was on its way. What was written
   // is sent, if that still works, or stored; what is neither stays on the screen.
   let isKept = await isTextKept(vault);

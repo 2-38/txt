@@ -700,6 +700,158 @@ test.describe("nothing written is lost at the door", () => {
     });
   }
 
+  for (const isLocked of [false, true]) {
+    test(`spec: a new recovery key whose answer comes after that of the logout is shown before the page goes (${isLocked ? "locked meanwhile" : "open"})`, async ({ page }) => {
+      await register(page);
+      await write(page, "同期できた行");
+      await synced(page);
+      const logout = await holdLogout(page);
+      await choose(page, "ログアウト");
+      await logout.sent;
+      let answer!: () => void;
+      const held = new Promise<void>((resolve) => { answer = resolve; });
+      let done!: () => void;
+      const changed = new Promise<void>((resolve) => { done = resolve; });
+      // The server has replaced the key; only its answer is late.
+      await page.route("**/api/v1/recovery", async (route) => {
+        const response = await route.fetch();
+        expect(response.ok()).toBe(true);
+        done();
+        await held;
+        await route.fulfill({ response });
+      });
+      await openAccount(page);
+      await row(page, "復旧キーを更新").click();
+      await changed;
+      if (isLocked) {
+        await choose(page, "今すぐロック");
+        await expect(page.locator("#gate-title")).toHaveText("ロックしました。");
+      }
+      await logout.end("arrive");
+      await page.waitForTimeout(1500);
+      answer();
+      await expect(question(page)).toContainText("復旧キーを保存してください");
+      await page.waitForTimeout(800);
+      const key = await question(page).locator("pre").textContent();
+      expect(key!.trim().length).toBeGreaterThan(20);
+      const isReloaded = page.waitForEvent("load");
+      await question(page).getByRole("button", { name: "保存しました" }).click();
+      await isReloaded;
+      await expect(gateButton(page, "パスキーで開く")).toBeVisible();
+      await expect(editor(page)).toHaveCount(0);
+    });
+  }
+
+  test("spec: trying a logout again at the entrance does not take a new recovery key away", async ({ page }) => {
+    await register(page);
+    await write(page, "同期できた行");
+    await synced(page);
+    const logout = await holdLogout(page);
+    await choose(page, "ログアウト");
+    await logout.sent;
+    await keepNothing(page);
+    await write(page, "・画面にしかない行");
+    await logout.end("fail");
+    await question(page).getByRole("button", { name: "ページに戻る" }).click();
+    await makeRoom(page);
+    let answer!: () => void;
+    const held = new Promise<void>((resolve) => { answer = resolve; });
+    let done!: () => void;
+    const changed = new Promise<void>((resolve) => { done = resolve; });
+    await page.route("**/api/v1/recovery", async (route) => {
+      const response = await route.fetch();
+      done();
+      await held;
+      await route.fulfill({ response });
+    });
+    await openAccount(page);
+    await row(page, "復旧キーを更新").click();
+    await changed;
+    await choose(page, "今すぐロック");
+    await inDoubt(page);
+    await page.unroute("**/api/v1/session");
+    await gateButton(page, "もう一度ログアウト").click();
+    await page.waitForTimeout(1500);
+    answer();
+    await expect(question(page)).toContainText("復旧キーを保存してください");
+    await page.waitForTimeout(800);
+    await question(page).getByRole("button", { name: "保存しました" }).click();
+    await expect(gateButton(page, "もう一度ログアウト")).toHaveCount(0);
+    await expect(gateButton(page, "パスキーで開く")).toBeVisible();
+  });
+
+  test("spec: the answer to an old logout does not take the kept key of a visit that is just beginning", async ({ page }) => {
+    const keptKeys = () => page.evaluate(() => new Promise<number>((resolve, reject) => {
+      const open = indexedDB.open("txt-device");
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const count = open.result.transaction("vault").objectStore("vault").count();
+        count.onsuccess = () => { open.result.close(); resolve(count.result); };
+      };
+    }));
+    await register(page);
+    await write(page, "同期できた行");
+    await synced(page);
+    const logout = await holdLogout(page);
+    await choose(page, "ログアウト");
+    await logout.sent;
+    await choose(page, "今すぐロック");
+    await expect(page.locator("#gate-title")).toHaveText("ロックしました。");
+    await expect.poll(keptKeys).toBe(0);
+    // The new visit has kept its key, and waits for its drafts.
+    await page.evaluate(() => {
+      const { open } = IDBFactory.prototype;
+      let go!: () => void;
+      const held = new Promise<void>((resolve) => { go = resolve; });
+      IDBFactory.prototype.open = function (name, version) {
+        if (name !== "txt-drafts") return open.call(this, name, version);
+        const late: { result?: IDBDatabase; onsuccess?: () => void } = {};
+        void held.then(() => {
+          const request = open.call(this, name, version);
+          request.onsuccess = () => { late.result = request.result; late.onsuccess?.(); };
+        });
+        return late as unknown as IDBOpenDBRequest;
+      };
+      Object.assign(window, { letDrafts: go });
+    });
+    await gateButton(page, "パスキーで開く").click();
+    await expect.poll(keptKeys).toBe(1);
+    await logout.end("fail");
+    await page.waitForTimeout(500);
+    await page.evaluate(() => (window as unknown as { letDrafts: () => void }).letDrafts());
+    await expect(editor(page)).toHaveText("同期できた行");
+    expect(await keptKeys()).toBe(1);
+  });
+
+  test("spec: a list that is open does not keep a logged-out page open", async ({ page }) => {
+    await register(page);
+    await write(page, "同期できた行");
+    await synced(page);
+    const logout = await holdLogout(page);
+    await choose(page, "ログアウト");
+    await logout.sent;
+    await openMore(page);
+    await logout.end("arrive");
+    await expect(gateButton(page, "パスキーで開く")).toBeVisible();
+    await expect(editor(page)).toHaveCount(0);
+  });
+
+  test("spec: a list that is open makes room for the word that text is only on the screen", async ({ page }) => {
+    await register(page);
+    await write(page, "同期できた行");
+    await synced(page);
+    const logout = await holdLogout(page);
+    await choose(page, "ログアウト");
+    await logout.sent;
+    await keepNothing(page);
+    await write(page, "・画面にしかない行");
+    await openMore(page);
+    await logout.end("fail");
+    await expect(question(page)).toContainText("ログアウトを確認できませんでした。");
+    await question(page).getByRole("button", { name: "ページに戻る" }).click();
+    await expect(editor(page)).toHaveText(ON_SCREEN);
+  });
+
   for (const answer of ["ロックしない", "消してロックする"]) {
     test(`spec: a logout that fails leaves the question of a lock to its owner (${answer})`, async ({ page }) => {
       await register(page);

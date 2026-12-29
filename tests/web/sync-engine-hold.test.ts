@@ -10,10 +10,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DocumentModel } from "../../packages/protocol/src/document.ts";
 
 /** What this device holds, by the name it is kept under; `failing`: it cannot store anything. */
-const device = vi.hoisted(() => ({ drafts: new Map<string, string>(), failing: false }));
+const device = vi.hoisted(() => ({ drafts: new Map<string, string>(), failing: false, slow: new Map<string, Promise<void>>() }));
 vi.mock("../../apps/web/src/app/drafts.ts", () => ({
   saveDraft: async (draft: { documentId: string; sceneId?: string; plaintextDocument: string }) => {
     if (device.failing) throw new Error("quota");
+    await device.slow.get(draft.documentId);
     const { blocks } = JSON.parse(draft.plaintextDocument) as DocumentModel;
     device.drafts.set(`${draft.documentId}/${draft.sceneId ?? "tab"}`, (blocks[0] as { text: string }).text);
   },
@@ -117,6 +118,7 @@ describe("words without a sheet", () => {
     vi.useFakeTimers();
     device.drafts.clear();
     device.failing = false;
+    device.slow.clear();
   });
   afterEach(() => {
     vi.useRealTimers();
@@ -348,6 +350,25 @@ describe("words without a sheet", () => {
     h.type("before the lock, longer");
     expect(await h.engine.persistDraftNow()).toBe(false);
     expect(h.asksBeforeLeaving()).toBe(true);
+    h.engine.stop();
+  });
+
+  it("spec: typed on while the draft of the sheet is still being written, they are not taken for stored", async () => {
+    const h = start({ text: "sheet" });
+    let written!: () => void;
+    device.slow.set(SHEET, new Promise((resolve) => { written = resolve; }));
+    h.type("sheet, changed");
+    h.engine.hold(PLACE);
+    h.type("A");
+    const isStored = h.engine.persistDraftNow();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(device.drafts.get(WORDS)).toBe("A");
+    h.type("AB");
+    written();
+    expect(await isStored).toBe(false);
+    expect(h.engine.refused).toBe(false);
+    expect(await h.engine.persistDraftNow()).toBe(true);
+    expect(device.drafts.get(WORDS)).toBe("AB");
     h.engine.stop();
   });
 

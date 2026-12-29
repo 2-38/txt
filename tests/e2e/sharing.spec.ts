@@ -418,6 +418,37 @@ test("spec: a tap that was meant for the page before does not take a link away t
   await asGuest(browser, url, async (guest) => { await expect(editor(guest)).toHaveText("旅のしおり"); });
 });
 
+for (const when of ["before the logout is sent", "while the logout is on its way"]) {
+  test(`spec: a link that is ready ${when} does not keep the page open`, async ({ page }) => {
+    await sharedSheet(page, "保存済みの本文");
+    await expect(page.locator("#sync-status")).toHaveText(/^$|^同期済み$/);
+    const isWaiting = when.startsWith("before");
+    const link = await hold(page, SHARES, "PUT");
+    await openShare(page);
+    await row(page, "閲覧用リンクを作成").click();
+    await link.held;
+    await closeTray(page);
+    if (isWaiting) {
+      // The last line gets no answer, and the logout waits for it.
+      await page.route(/\/api\/v1\/sheets\/[^/]+$/, (route) => route.request().method() === "PUT" ? undefined : route.fallback());
+      await editor(page).fill("保存済みの本文・続き");
+    }
+    const logout = await hold(page, "**/api/v1/session", "DELETE");
+    let isSent = false;
+    void logout.held.then(() => { isSent = true; });
+    await openAccount(page);
+    await row(page, "ログアウト").click();
+    if (!isWaiting) await logout.held;
+    link.let((route) => route.continue());
+    await expect(field(page)).toBeVisible();
+    expect(isSent).toBe(!isWaiting);
+    logout.let((route) => route.continue());
+    await expect(page.locator("#gate-actions").getByRole("button", { name: "パスキーで開く" })).toBeVisible();
+    await expect(field(page)).toHaveCount(0);
+    await expect(editor(page)).toHaveCount(0);
+  });
+}
+
 test("spec: a link turned off while it was on its way is off, and is not shown", async ({ page }) => {
   await sharedSheet(page, "旅のしおり");
   const old = await makeLink(page, "閲覧用");

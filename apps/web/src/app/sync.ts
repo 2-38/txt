@@ -301,8 +301,9 @@ export class SyncEngine {
   async persistDraftNow(): Promise<boolean> {
     // Written anew in any case: another tab is offered them too, and may have thrown them away.
     if (this.holdsWords()) this.words?.noteChange();
-    const stored = await Promise.all([this.drafts.flush(), this.words?.flush() ?? true]);
-    return stored.every(Boolean);
+    await Promise.all([this.drafts.flush(), this.words?.flush()]);
+    // Asked now: what was typed while the slower of the two was written is in neither.
+    return this.drafts.isStored && (this.words?.isStored ?? true);
   }
 
   /* ---------------------------------------------------------------- */
