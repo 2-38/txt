@@ -6,6 +6,7 @@
 import type { ShareMode } from "../../../../packages/protocol/src/sheet-share.ts";
 import type { CredentialSummary, SessionSummary } from "./api.ts";
 import { localeTag, t } from "./i18n.ts";
+import { icon } from "./icons.ts";
 import type { Locale } from "./i18n.ts";
 import type { SheetEntry } from "./sheet-names.ts";
 import { paragraph } from "./tray.ts";
@@ -24,14 +25,35 @@ export interface SheetListState {
   /** null: not read yet. */
   nameOf(id: string): string | null;
   isBlank(id: string): boolean;
+  twin(id: string): { number: number; total: number } | null;
+  moreOf(id: string): string;
+  /** Its deletion was sent, and nobody knows what became of it. */
+  inDoubt(id: string): boolean;
 }
 
-export function sheetName(names: Pick<SheetListState, "nameOf" | "isBlank">, id: string): Pick<TrayRow, "label" | "icon"> {
-  return { label: names.nameOf(id), icon: names.isBlank(id) ? "blank" : "sheet" };
+type SheetWords = Pick<SheetListState, "nameOf" | "isBlank" | "twin" | "moreOf" | "inDoubt">;
+
+/** Which one it is, where several sheets go by the same name. */
+export function twinTag(twin: { number: number; total: number } | null): string | undefined {
+  return twin ? t("同名{total}枚の{number}枚目", { total: String(twin.total), number: String(twin.number) }) : undefined;
+}
+
+export const attachmentCount = (count: number): string =>
+  (count === 1 ? t("添付 1件") : t("添付 {count}件", { count: String(count) }));
+
+/** Its name in a sentence; `tag` where that is not enough. */
+export function deletedText(name: string, tag?: string): string {
+  return tag ? t("「{sheet}」（{tag}）を削除しました。", { sheet: name, tag }) : t("「{sheet}」を削除しました。", { sheet: name });
+}
+
+export function sheetName(names: SheetWords, id: string): Pick<TrayRow, "label" | "icon" | "tag" | "sub"> {
+  const tag = twinTag(names.twin(id));
+  const sub = [names.inDoubt(id) && t("削除を確認中"), tag, tag && names.moreOf(id)].filter(Boolean).join(" · ");
+  return { label: names.nameOf(id), icon: names.isBlank(id) ? "blank" : "sheet", tag, sub };
 }
 
 /** A sheet in the list. */
-export function sheetRow(state: Pick<SheetListState, "openSheet" | "nameOf" | "isBlank">, id: string, choose: (id: string) => void): TrayRow {
+export function sheetRow(state: SheetWords & Pick<SheetListState, "openSheet">, id: string, choose: (id: string) => void): TrayRow {
   const name = id === MAIN ? { label: t("メイン"), icon: "sheet" } as const : sheetName(state, id);
   return {
     ...name, id, oneLine: true, run: () => choose(id),
@@ -73,7 +95,7 @@ export function sheetSwitch(id: string, hidden: boolean, openSheet: string): Par
   return { checked: !hidden, muted: hidden, hint: hidden && id === openSheet ? t("ほかのシートへ移ると隠れます") : undefined };
 }
 
-export function organizePage(state: SheetListState, act: { back(): void; toggle(id: string): void }): TrayPage {
+export function organizePage(state: SheetListState, act: { back(): void; toggle(id: string): void; remove(id: string): void }): TrayPage {
   return {
     id: "organize",
     title: t("シートを整理"),
@@ -81,12 +103,92 @@ export function organizePage(state: SheetListState, act: { back(): void; toggle(
     note: t("オフにすると一覧から隠れます。本文は消えません。"),
     list: state.entries.map(({ id, hidden }) => ({
       ...sheetName(state, id), ...sheetSwitch(id, hidden, state.openSheet), id, oneLine: true, run: () => act.toggle(id),
+      aside: {
+        icon: "trash",
+        label: (name, tag) => (name === null ? t("このシートを削除")
+          : tag ? t("「{sheet}」（{tag}）を削除", { sheet: name, tag }) : t("「{sheet}」を削除", { sheet: name })),
+        run: () => act.remove(id),
+      },
     })),
     foot: [
       { label: t("メイン"), icon: "sheet", end: t("いつも表示") },
       { id: COUNT_ID, lead: sheetCount(state) },
     ],
   };
+}
+
+/** The sheet that is asked about, as the server has it now. */
+export interface SheetToRemove {
+  id: string;
+  /** As in the list. */
+  name: string;
+  tag?: string;
+  /** The text behind the name. */
+  more: string;
+  /** false: its content cannot be read now. */
+  opens: boolean;
+  blank: boolean;
+  attachments: number;
+  savedAt: number;
+  open: boolean;
+  hidden: boolean;
+  shared: boolean;
+  hasRecovery: boolean;
+  /** It was asked about before, and is another one since. */
+  changed: boolean;
+  /** The deletion of this very version was sent before, and may still arrive. */
+  sent: boolean;
+}
+
+/** What is said as long as nobody knows whether a deletion that was sent has arrived. */
+export const sentText = (): string => t("削除はもう送っています。一覧に戻っても取り消せません。");
+
+/** The question whether to delete a sheet, from the moment it is being read: it is known by its sheet. */
+export const removeId = (sheet: string): string => `remove:${sheet}`;
+
+export function removeFrame(id: string, back: () => void): TrayPage {
+  return { id: removeId(id), title: t("このシートを削除しますか"), back };
+}
+
+export function removePage(sheet: SheetToRemove, act: { back(): void; confirm(): void }): TrayPage {
+  const frame = removeFrame(sheet.id, act.back);
+  const facts = [
+    sheet.tag,
+    sheet.open && t("いま開いているシート"),
+    sheet.hidden && t("一覧では非表示"),
+    sheet.shared && t("共有中"),
+    sheet.attachments > 0 && attachmentCount(sheet.attachments),
+    t("{date} に保存", { date: new Date(sheet.savedAt).toLocaleString(localeTag(), { dateStyle: "medium", timeStyle: "short" }) }),
+  ].filter((fact) => typeof fact === "string");
+  const body: Node[] = [card(sheet, facts.join(" · "))];
+  if (sheet.changed) body.unshift(paragraph(t("確認のあとに内容が変わりました。もう一度確かめてください。"), "tray-failed"));
+  if (sheet.sent) body.unshift(paragraph(sentText(), "tray-failed"));
+  if (!sheet.opens) body.push(paragraph(t("このシートの内容は、いま開けません。"), "tray-failed"));
+  body.push(paragraph(t("本文と添付は元に戻せません。共有リンクも使えなくなります。")));
+  if (sheet.hasRecovery) body.push(paragraph(t("共同編集の前に戻すための内容も消えます。")));
+  body.push(paragraph(t("メイン、ほかのシート、過去のバックアップは変わりません。"), "row-hint"));
+  const question = { title: frame.title, body, confirm: t("削除する"), cancel: sheet.sent ? t("一覧に戻る") : undefined, danger: true };
+  return { ...askPage(question, { back: act.back, confirm: act.confirm, cancel: act.back }), id: frame.id };
+}
+
+/** Which sheet it is: its name and what else tells it from others of the same name. */
+function card({ name, more, blank }: Pick<SheetToRemove, "name" | "more" | "blank">, facts: string): HTMLElement {
+  const node = document.createElement("div");
+  node.className = "sheet-card";
+  const text = document.createElement("div");
+  const label = document.createElement("p");
+  label.className = "sheet-card-name";
+  label.textContent = name;
+  text.append(label);
+  if (more) {
+    const line = document.createElement("p");
+    line.className = "sheet-card-more";
+    line.textContent = more;
+    text.append(line);
+  }
+  text.append(paragraph(facts, "row-hint"));
+  node.append(icon(blank ? "blank" : "sheet"), text);
+  return node;
 }
 
 export function morePage(state: {
@@ -272,6 +374,7 @@ export function askPage(question: {
   title: string;
   body: string | Node[];
   confirm: string;
+  cancel?: string;
   danger?: boolean;
 }, act: { back?(): void; confirm(): void; cancel(): void }): TrayPage {
   return {
@@ -281,7 +384,7 @@ export function askPage(question: {
     body: typeof question.body === "string" ? [paragraph(question.body)] : question.body,
     buttons: [
       { label: question.confirm, tone: question.danger ? "danger" : undefined, run: act.confirm },
-      { label: t("やめる"), tone: "secondary", run: act.cancel },
+      { label: question.cancel ?? t("やめる"), tone: "secondary", run: act.cancel },
     ],
   };
 }

@@ -22,10 +22,12 @@ export class ShareLinks {
   private readonly turns = new SerialQueue();
   /** The last link of each kind that was made here, by its id: the key of the sheet is in a link, and this outlives a lock. */
   private readonly last = new Map<string, string>();
+  /** How many requests about each kind wait for their turn or for their answer. */
+  private readonly undecided = new Map<string, number>();
 
   /** `make` answers null when it was given up before anything was changed. */
   publish<Link extends { id: string }>(sheetId: string, mode: ShareMode, make: () => Promise<Link | null>): Promise<Link | null> {
-    return this.turns.run(async () => {
+    return this.inTurn(sheetId, [mode], async () => {
       const link = await make().catch((error: unknown) => {
         // The one before it may be dead, now or once the request arrives.
         if (error instanceof LinkInDoubt) this.last.delete(kind(sheetId, mode));
@@ -36,13 +38,13 @@ export class ShareLinks {
     });
   }
 
-  /** What ends links takes its turn as well: a link on its way must not outlive it. */
-  end<T>(sheetId: string, modes: readonly ShareMode[], send: () => Promise<T>): Promise<T> {
+  /** What ends links takes its turn as well: a link on its way must not outlive it. `hasEnded`: whether that answer says that it did. */
+  end<T>(sheetId: string, modes: readonly ShareMode[], send: () => Promise<T>, hasEnded: (result: T) => boolean = () => true): Promise<T> {
     const forget = (): void => { for (const mode of modes) this.last.delete(kind(sheetId, mode)); };
-    return this.turns.run(async () => {
+    return this.inTurn(sheetId, modes, async () => {
       try {
         const result = await send();
-        forget();
+        if (hasEnded(result)) forget();
         return result;
       } catch (error) {
         // Whoever turned it off does not want to be shown a link that may be dead.
@@ -62,6 +64,33 @@ export class ShareLinks {
       if (id !== undefined && !(list.ids?.includes(id) ?? list.modes.includes(mode))) this.last.delete(kind(sheetId, mode));
     }
     return list;
+  }
+
+  /** The sheet is gone, and its links with it. */
+  forget(sheetId: string): void {
+    for (const mode of ["read", "edit"] as const) this.last.delete(kind(sheetId, mode));
+  }
+
+  /** Whether something is under way that may end a link of this kind: until that is over, nobody can say that it `works`. */
+  isUndecided(sheetId: string, mode: ShareMode): boolean {
+    return this.undecided.has(kind(sheetId, mode));
+  }
+
+  private async inTurn<T>(sheetId: string, modes: readonly ShareMode[], job: () => Promise<T>): Promise<T> {
+    const kinds = modes.map((mode) => kind(sheetId, mode));
+    const count = (by: number): void => {
+      for (const key of kinds) {
+        const left = (this.undecided.get(key) ?? 0) + by;
+        if (left > 0) this.undecided.set(key, left);
+        else this.undecided.delete(key);
+      }
+    };
+    count(1);
+    try {
+      return await this.turns.run(job);
+    } finally {
+      count(-1);
+    }
   }
 
   /** Whether nothing that is known here has ended this link since. */

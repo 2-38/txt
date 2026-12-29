@@ -53,6 +53,8 @@ export interface SyncCallbacks {
     archivedReset?: boolean;
   }) => Promise<"keep-local" | "use-remote">;
   isSafePoint: () => boolean;
+  /** The server has this extra sheet no more. Told again with every look for changes, until the page leaves it. */
+  onGone?: () => void;
 }
 
 /**
@@ -485,6 +487,27 @@ export class SyncEngine {
   /* Saving                                                            */
   /* ---------------------------------------------------------------- */
 
+  /** The version of the server that this page has seen last. */
+  get etag(): string | null {
+    return this.baseEtag;
+  }
+
+  /** Whether the page holds something that the server was not seen to hold. */
+  get isUnsent(): boolean {
+    return this.dirty && !normalizedEqual(this.callbacks.getDocument(), this.baseDocument);
+  }
+
+  /** Whether an attachment stands on the page that the server was not seen to have in the sheet. */
+  get hasUnsentMedia(): boolean {
+    const sent = new Set(this.baseDocument.blocks.map((block) => (block.type === "media" ? block.mediaId : null)));
+    return this.isUnsent && this.callbacks.getDocument().blocks.some((block) => block.type === "media" && !sent.has(block.mediaId));
+  }
+
+  /** An owner's extra sheet can be deleted, here or on another device (spec §21). */
+  private isGone(error: unknown): boolean {
+    return this.sheetId !== undefined && !this.share && error instanceof ApiRequestError && error.status === 404;
+  }
+
   private documentRouteArgs(): [sheetId?: string, share?: SheetShare] {
     if (this.share) return [undefined, this.share];
     return this.sheetId === undefined ? [] : [this.sheetId];
@@ -900,6 +923,13 @@ export class SyncEngine {
     if (error instanceof ApiRequestError) {
       if (this.share && error.status === 404) {
         this.callbacks.onState("auth-expired", t("共有リンクを確認してください。"));
+        return;
+      }
+      if (this.isGone(error)) {
+        // Sending it again cannot help. The words stay here and in the draft
+        // until the page has found out and leaves.
+        this.callbacks.onState("local-only");
+        this.callbacks.onGone?.();
         return;
       }
       if (error.status === 401) {
@@ -1343,6 +1373,7 @@ export class SyncEngine {
       if (this.share && error instanceof ApiRequestError && error.status === 404) {
         this.callbacks.onState("auth-expired", t("共有リンクを確認してください。"));
       }
+      if (this.isGone(error)) this.callbacks.onGone?.();
       // Network hiccups keep the polling cadence; no tight retry loop.
     }
   }

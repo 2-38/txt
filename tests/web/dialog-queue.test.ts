@@ -38,7 +38,7 @@ const NAMES = [
   "dialogToken", "dialogQueue", "releaseOpenDialog", "lastDialogAnswerAt", "showDialog", "openDialog", "abandonDialogs",
   "clearDialogContent", "textParagraph", "askConflict", "preparing", "prepareOnce", "caretBefore", "openTray",
   "leaveTray", "tellFailure", "changeInTray", "manageSecurity", "rotationsUnderWay", "prefetchedArchives", "showMoreMenu",
-  "moreMenuPage", "sheetIsClear", "sendWhatIsLeft", "lockNow", "showAccount", "rotateRecovery", "isLoggedOut", "logoutInDoubt", "isOpeningAgain", "isAsking", "questionsAnswered", "isTextKept", "tellPageStays", "endSession", "deleteAccount", "confirmRecoveryKey",
+  "moreMenuPage", "sheetIsClear", "sendWhatIsLeft", "visit", "endVisit", "lockNow", "showAccount", "rotateRecovery", "isLoggedOut", "logoutInDoubt", "isOpeningAgain", "isAsking", "questionsAnswered", "isTextKept", "tellPageStays", "endSession", "deleteAccount", "confirmRecoveryKey",
 ];
 /** In the app the moment in which a freshly opened dialog ignores input is longer; the tests need not wait that long. */
 const GUARD_MS = 60;

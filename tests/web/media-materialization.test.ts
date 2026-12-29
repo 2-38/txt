@@ -57,6 +57,7 @@ function harness(players: Player[] = []) {
       updates.push({ ...media });
       return holdMetadata && media.uploaded ? metadataAck.promise : Promise.resolve(true);
     } }, mediaReady: Promise.resolve(true), sheetIsClear: (): Promise<void> | undefined => undefined, HTMLMediaElement: Player, videoStills: { retry: vi.fn() },
+    tray: { isOpen: true }, shownSheet: { documentId: "doc" } as { documentId: string; isDeleted?: boolean }, refusedMediaOf: undefined, isMissing: () => false,
     AbortController, DOMException, crypto: { randomUUID: () => "placeholder" },
     window: { setTimeout: (handler: () => void, ms: number) => setTimeout(handler, ms) }, Promise, Error,
     t: (text: string) => text, errorText: (error: Error) => error.message,
@@ -68,7 +69,7 @@ function harness(players: Player[] = []) {
   };
   runInNewContext(code, context);
   const integration = (context as typeof context & { integration: {
-    attachFiles: (files: unknown[], position: number) => Promise<void>;
+    attachFiles: (files: unknown[], position: number, chosenFor?: object) => Promise<void>;
     materializeStream: (node: Player, id: string, metadata: typeof info) => Promise<void>;
     syncServiceWorkerMedia: () => Promise<boolean>;
   } }).integration;
@@ -76,6 +77,9 @@ function harness(players: Player[] = []) {
     ...integration, state, completion, metadataAck, updates, insertMedia, noteCommittedChange, toast, composing,
     holdMetadata: () => { holdMetadata = true; },
     search: (done: Promise<void>) => { context.sheetIsClear = () => done; },
+    shown: () => context.shownSheet,
+    leaveSheet: () => { context.shownSheet.isDeleted = true; context.shownSheet = { documentId: "main" }; },
+    openSheet: (documentId: string) => { context.shownSheet = { documentId }; },
     cancel: () => {
       const entry = state.attaching.get("placeholder");
       expect(entry).toBeDefined();
@@ -144,6 +148,47 @@ describe("main attachment cancellation and stream materialization", () => {
     h.completion.resolve({ mediaId: "uploaded", info });
     await pending;
     expect(h.insertMedia).toHaveBeenCalledWith("uploaded", "video", 2);
+  });
+  it("spec: files for a sheet that is deleted while it is made sure of go nowhere else, and the user is told (§21)", async () => {
+    const h = harness();
+    const known = deferred<void>();
+    h.search(known.promise);
+    const pending = h.attachFiles([{}], 2);
+    h.leaveSheet();
+    known.resolve();
+    await pending;
+    expect(h.state.attaching.size).toBe(0);
+    expect(h.insertMedia).not.toHaveBeenCalled();
+    expect(h.toast).toHaveBeenCalledWith("シートが削除されたため、添付しませんでした。");
+  });
+  it.each(["another sheet", "another sheet, found while it is made sure of", "no sheet", "a switch"])("spec: files chosen before %s came up are not attached there, and the user is told (§21)", async (what) => {
+    const h = harness();
+    const chosenFor = h.shown();
+    const known = deferred<void>();
+    if (what.endsWith("sure of")) h.search(known.promise);
+    else if (what === "another sheet") h.openSheet("main");
+    else if (what === "no sheet") Object.assign(h.state, { unlocked: null });
+    else Object.assign(h.state, { switchingSheet: true });
+    const pending = h.attachFiles([{}, {}], 2, chosenFor);
+    h.openSheet(what === "another sheet" || what.endsWith("sure of") ? "main" : "doc");
+    known.resolve();
+    await pending;
+    expect(h.state.attaching.size).toBe(0);
+    expect(h.insertMedia).not.toHaveBeenCalled();
+    expect(h.toast.mock.calls).toEqual([["ファイルを選んだシートが開いていないため、添付しませんでした。"]]);
+  });
+  it.each(["was opened again", "came up under the words"])("spec: files go to their own sheet when it %s after they were asked for (§21)", async (what) => {
+    const h = harness();
+    const chosenFor = h.shown();
+    if (what === "was opened again") h.openSheet("doc");
+    else h.shown().documentId = "found";
+    const pending = h.attachFiles([{}], 2, chosenFor);
+    await flush();
+    expect(h.state.attaching.size).toBe(1);
+    h.completion.resolve({ mediaId: "uploaded", info });
+    await pending;
+    expect(h.insertMedia).toHaveBeenCalledOnce();
+    expect(h.toast).not.toHaveBeenCalled();
   });
   it("spec: words that have found no sheet take no attachment, and the user is told (§21)", async () => {
     const h = harness();

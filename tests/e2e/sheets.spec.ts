@@ -306,7 +306,7 @@ test("CLI text imports through the owner, and separate share sessions respect vi
     await tray(page).locator(".tray-list .row").first().click();
     await page.getByRole("button", { name: "共同編集の前に戻す" }).click();
     await expect(page.locator("#dialog-body")).toContainText("水筒、帽子、地図");
-    await expect(page.locator("#dialog-body")).toContainText("添付 2 件");
+    await expect(page.locator("#dialog-body")).toContainText("添付 2件");
     await page.unroute(sheetRoute);
     await page.getByRole("button", { name: "この内容に戻す" }).click();
     await expect(editor(page)).toContainText("水筒、帽子、地図");

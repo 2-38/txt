@@ -76,7 +76,9 @@ export function planUpload(cipherBytes: number, chunkBytes: number) {
 
 /**
  * Atomically reserves capacity and creates the media row + R2 multipart.
- * Re-sending the same clientUploadId returns the existing state.
+ * Re-sending the same clientUploadId returns the existing state. For a deleted
+ * sheet nothing else is done: its uploads have lost their sheet, but the id is
+ * still the only one of its kind for the owner (UNIQUE in D1).
  */
 export async function startUpload(
   env: Env,
@@ -85,6 +87,7 @@ export async function startUpload(
     accountId: string;
     documentId: string;
     sheetId?: string;
+    isDeleted?: boolean;
     now: number;
   },
 ): Promise<{ media: MediaRow; partCount: number; replayed: boolean }> {
@@ -101,7 +104,7 @@ export async function startUpload(
   const existing = await env.DB.prepare(
     `SELECT * FROM media WHERE document_id = ?1 AND client_upload_id = ?2 AND sheet_id IS ?3`,
   )
-    .bind(options.documentId, clientUploadId, options.sheetId ?? null)
+    .bind(options.documentId, clientUploadId, options.isDeleted ? null : options.sheetId ?? null)
     .first<MediaRow>();
   if (existing) {
     if (
@@ -120,6 +123,8 @@ export async function startUpload(
       replayed: true,
     };
   }
+
+  if (options.isDeleted) throw notFound("sheet not found");
 
   const mediaId = uuid();
   const objectKey = `cipher/${mediaId}`;

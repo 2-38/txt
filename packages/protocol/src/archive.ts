@@ -118,6 +118,8 @@ export function buildArchiveMeta(doc: DocumentModel, archivedAt: number): Archiv
 export interface SheetContent {
   /** First line with something to see; "" when there is none. */
   preview: string;
+  /** What follows it, on one line and as short: tells sheets with the same first line from each other. */
+  more: string;
   hasMedia: boolean;
   /** Nothing at all in it, not even a space. */
   blank: boolean;
@@ -129,9 +131,28 @@ export interface SheetContent {
  */
 const FROM_VISIBLE = /[^\s\p{Default_Ignorable_Code_Point}].*/su;
 
+/** The text from its first visible sign on, on one line, and no more of it than is asked for. */
+function visibleStart(doc: DocumentModel, length: number): { first: string; rest: string } {
+  const start = { first: "", rest: "" };
+  for (const block of doc.blocks) {
+    if (block.type === "media") continue;
+    for (const line of block.text.split("\n")) {
+      const signs = Array.from(FROM_VISIBLE.exec(line.trim())?.[0] ?? "");
+      const from = start.first ? 0 : length;
+      if (!start.first) start.first = signs.slice(0, length).join("");
+      const more = signs.slice(from).join("");
+      if (more) start.rest = Array.from(start.rest ? `${start.rest} ${more}` : more).slice(0, length).join("");
+      if (Array.from(start.rest).length >= length) return start;
+    }
+  }
+  return start;
+}
+
 export function describeDocument(doc: DocumentModel): SheetContent {
+  const { first, rest } = visibleStart(doc, MAX_ARCHIVE_PREVIEW_CHARS);
   return {
-    preview: firstLine(doc, (line) => FROM_VISIBLE.exec(line)?.[0] ?? ""),
+    preview: first,
+    more: rest,
     hasMedia: doc.blocks.some((block) => block.type === "media"),
     blank: isEmptyDocumentModel(doc),
   };
